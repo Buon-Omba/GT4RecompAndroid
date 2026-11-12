@@ -35,11 +35,35 @@ public class GT4Activity extends SDLActivity {
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         getWindow().setAttributes(lp);
         immersive();
+        smallerSurface();
         if (mLayout != null) {
             mOverlay = new TouchOverlay(this);
             mLayout.addView(mOverlay, new RelativeLayout.LayoutParams(
                     RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT));
         }
+    }
+
+    /**
+     * Prova (spenta): la superficie del gioco più piccola dello schermo (es. 540 righe, larghezza in proporzione): l'ultimo passaggio della GPU
+     * lavorerebbe su un quarto dei pixel. Misurato: +1% di velocità, e il runtime continua a disegnare per la misura della finestra
+     * (immagine in un angolo), quindi resta spenta. gt4/display.txt con un'altezza la riattiva per le prove.
+     */
+    private void smallerSurface() {
+        if (mSurface == null) return;
+        int height = 0;  // spento: il runtime disegna per la misura della finestra, non della superficie (immagine in un angolo)
+        try {
+            java.io.File f = new java.io.File(Game.gameDir(this), "display.txt");
+            if (f.exists()) height = Integer.parseInt(new String(java.nio.file.Files.readAllBytes(f.toPath())).trim());
+        } catch (Exception ignored) {
+        }
+        if (height <= 0) return;
+        android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(m);
+        int longSide = Math.max(m.widthPixels, m.heightPixels), shortSide = Math.min(m.widthPixels, m.heightPixels);
+        if (height >= shortSide) return;
+        int width = Math.round((float) longSide * height / shortSide) & ~1;
+        mSurface.getHolder().setFixedSize(width, height);
+        Log.i(TAG, "superficie del gioco " + width + "x" + height);
     }
 
     /** Schermo intero: barre di sistema nascoste, tornano per un momento scorrendo dal bordo. */

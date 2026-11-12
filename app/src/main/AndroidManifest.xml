@@ -18,6 +18,9 @@
         android:isGame="true"
         android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
 
+        <!-- misure dal PC (simpleperf dell'NDK) senza un APK di debug -->
+        <profileable android:shell="true" />
+
         <activity
             android:name=".SetupActivity"
             android:exported="true"

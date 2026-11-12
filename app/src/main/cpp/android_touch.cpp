@@ -1,6 +1,16 @@
 #include "android_touch.hpp"
 
+#include <android/performance_hint.h>
+#include <dirent.h>
 #include <jni.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
 
 #include <algorithm>
 #include <atomic>
@@ -28,6 +38,47 @@ void read_touch(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, std:
     if (g_steer_on.load(std::memory_order_relaxed) && lx == 0x80) lx = to_axis(g_steer.load(std::memory_order_relaxed));
     if (rx == 0x80) rx = to_axis(g_look_x.load(std::memory_order_relaxed));
     if (ry == 0x80) ry = to_axis(g_look_y.load(std::memory_order_relaxed));
+}
+
+void frame_hint() {
+    using Clock = std::chrono::steady_clock;
+    static APerformanceHintSession *session = nullptr;
+    static int frames = 0;
+    static Clock::time_point last;
+    static bool off = std::getenv("GT4_NO_HINT") != nullptr;
+    if (off) return;
+    const Clock::time_point now = Clock::now();
+    if (!session) {
+        // dopo 2 secondi tutti i thread del motore esistono
+        if (++frames < 120) {
+            last = now;
+            return;
+        }
+        std::vector<int32_t> tids;
+        if (DIR *d = opendir("/proc/self/task")) {
+            while (dirent *e = readdir(d)) {
+                if (e->d_name[0] == '.') continue;
+                char path[64], name[32] = {};
+                std::snprintf(path, sizeof path, "/proc/self/task/%s/comm", e->d_name);
+                if (std::FILE *f = std::fopen(path, "r")) {
+                    if (std::fgets(name, sizeof name, f) && std::strncmp(name, "ps2 ", 4) == 0 && std::strncmp(name, "ps2 log", 7) != 0 &&
+                        std::strncmp(name, "ps2 watchdog", 12) != 0)
+                        tids.push_back(std::atoi(e->d_name));
+                    std::fclose(f);
+                }
+            }
+            closedir(d);
+        }
+        APerformanceHintManager *manager = APerformanceHint_getManager();
+        if (manager && !tids.empty()) session = APerformanceHint_createSession(manager, tids.data(), tids.size(), 16'666'667);
+        std::fprintf(stderr, "[android] ADPF: %s, %zu thread del motore\n", session ? "sessione aperta" : "non disponibile", tids.size());
+        if (!session) off = true;
+        last = now;
+        return;
+    }
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - last).count();
+    last = now;
+    if (ns > 0 && ns < 1'000'000'000) APerformanceHint_reportActualWorkDuration(session, ns);
 }
 
 }  // namespace ps2::android

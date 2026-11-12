@@ -100,7 +100,7 @@ index 2338b4b..1e1843c 100644
              endforeach()
              # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
 diff --git a/host/window.cpp b/host/window.cpp
-index 430d27b..1f6aafa 100644
+index 430d27b..998973d 100644
 --- a/host/window.cpp
 +++ b/host/window.cpp
 @@ -31,6 +31,10 @@
@@ -138,7 +138,17 @@ index 430d27b..1f6aafa 100644
      if (pad) {
          for (const PadBinding &b : kPadButtons)
              if (b.button != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, b.button)) pressed |= b.mask;
-@@ -1861,6 +1875,12 @@ bool open_window(bool fullscreen) {
+@@ -1540,6 +1554,9 @@ void show_speed() {
+     std::snprintf(title, sizeof title, "ps2-native-recomp  %.1f fps  CPU %.0f%%  GPU %.0f%%  RAM %.0f MB  audio %.0f ms%s", static_cast<double>(frames) / seconds,
+                   (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0), resident_mb(), queued, stretched);
+     g_speed_title = title;
++#ifdef __ANDROID__
++    std::fprintf(stderr, "[speed] %s\n", title);  // su Android il titolo non si vede: va nel log (logcat, GT4)
++#endif
+     refresh_title();
+     start = now;
+     frames = 0;
+@@ -1861,6 +1878,12 @@ bool open_window(bool fullscreen) {
      Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
  #ifdef __APPLE__
      if (!std::getenv("PS2_SDL_RENDERER")) flags |= SDL_WINDOW_METAL;
@@ -151,6 +161,16 @@ index 430d27b..1f6aafa 100644
  #endif
      g_game_title = ps2::os::env("PS2_WINDOW_TITLE");
      const std::string initial_title = g_game_title.empty() ? g_speed_title : g_game_title + "   |   " + g_speed_title;
+@@ -2050,6 +2073,9 @@ int run_window(const std::function<int()> &emulate) {
+         return result;
+     }
+     ps2::g_options.on_vblank = [] {
++#ifdef __ANDROID__
++        ps2::android::frame_hint();  // ADPF: frequenze adatte al ritmo dei fotogrammi
++#endif
+         const auto t0 = WaitLog::Clock::now();
+         ps2::post_present();
+         const auto t1 = WaitLog::Clock::now();
 diff --git a/runtime/include/ps2/os.hpp b/runtime/include/ps2/os.hpp
 index bf1c207..88b1904 100644
 --- a/runtime/include/ps2/os.hpp
@@ -218,3 +238,78 @@ index a7a62ad..dc09227 100644
      void *display;
      std::uint64_t window;
      void *surface;
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+index f3c0dba..6fde8fe 100644
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -55,6 +55,52 @@ constexpr std::uint64_t kFinishDelay = 1000; // EE cycles from the FINISH write
+ 
+ #ifdef PS2_GPU
+ bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
++
++// PS2_FRAMESKIP=1: disegna un'immagine sì e una no (per GPU lente, es. i telefoni). Il gioco gira lo stesso a ogni vblank;
++// sul thread che disegna, a ogni cambio del buffer mostrato (il gioco "gira pagina") si alterna fra disegnare e saltare i
++// disegni dell'immagine seguente. Registri, texture, trasferimenti e copie restano tutti: si saltano solo le primitive.
++// Un buffer in cui si è saltato un disegno è "vecchio" finché non ci si disegna di nuovo, e un'immagine che mostra un
++// buffer vecchio non viene presentata: sullo schermo resta quella prima, quindi nessun salto all'indietro. Un gioco che
++// non gira pagina non viene mai saltato.
++namespace frameskip {
++bool on() {  // letto alla prima immagine (su Android l'ambiente si imposta dopo il caricamento della libreria)
++    static const bool value = [] {
++        const char *v = std::getenv("PS2_FRAMESKIP");
++        if (v && v[0] == '1') std::fprintf(stderr, "[gs] frame skip: one picture in two is drawn (PS2_FRAMESKIP=1)\n");
++        return v && v[0] == '1';
++    }();
++    return value;
++}
++bool g_skipping = false;
++std::uint32_t g_last_fbp = ~0u;
++bool g_stale[512] = {};
++
++std::uint32_t frame_fbp(const State &s) {
++    std::uint64_t attr = s.prim;
++    if (!(s.prmodecont & 1u)) attr = (s.prim & 7u) | (s.prmode & ~7ull);
++    return static_cast<std::uint32_t>(s.ctx[(attr >> 9) & 1u].frame & 0x1FFu);
++}
++
++// prima di disegnare una primitiva: false = saltarla
++bool draw(const State &s) {
++    if (!on()) return true;
++    g_stale[frame_fbp(s)] = g_skipping;
++    return !g_skipping;
++}
++
++// a ogni immagine da presentare: true = non presentarla (mostra un buffer vecchio)
++bool hide(const DisplayRegs &r) {
++    if (!on()) return false;
++    const bool en2 = (r.pmode >> 1) & 1u;
++    const std::uint32_t fbp = static_cast<std::uint32_t>(r.dispfb[en2 ? 1 : 0] & 0x1FFu);
++    const bool stale = g_stale[fbp];
++    if (fbp != g_last_fbp) {  // il gioco ha girato pagina: la prossima immagine si fa al contrario di questa
++        g_last_fbp = fbp;
++        g_skipping = !g_skipping;
++    }
++    return stale;
++}
++}  // namespace frameskip
+ bool cpu_raster() { return gpu::mode() != gpu::Mode::primary; }
+ #else
+ constexpr bool gpu_on() { return false; }
+@@ -766,7 +812,7 @@ static void kick(bool draw) {
+         if (!trace::g_any || trace::draw(s, needed)) {
+             if (cpu_raster()) raster::draw(s, s.queue, needed);
+ #ifdef PS2_GPU
+-            if (gpu_on()) gpu::draw(s, s.queue, needed);
++            if (gpu_on() && frameskip::draw(s)) gpu::draw(s, s.queue, needed);
+ #endif
+         }
+         ++g_primitives;
+@@ -1430,7 +1476,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+             DisplayRegs regs;
+             std::memcpy(&regs, payload, sizeof regs);
+             g_present_frame = h.arg0;
+-            on_present(regs);
++            if (!frameskip::hide(regs)) on_present(regs);  // un'immagine saltata conta come presentata, ma lo schermo non cambia
+             presented = true;
+             break;
+         }
