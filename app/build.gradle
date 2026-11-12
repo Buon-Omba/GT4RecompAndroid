@@ -1,0 +1,79 @@
+// GT4 per Android (arm64): il runtime di ps2-native-recomp e il codice di GT4 tradotto in C++ (libmain.so),
+// SDL2 (libSDL2.so), wgpu (Vulkan). I percorsi esterni stanno in local.properties.
+plugins {
+    id 'com.android.application'
+}
+
+def props = new Properties()
+file("${rootDir}/local.properties").withInputStream { props.load(it) }
+def recomp = props.getProperty('ps2.recomp.dir')
+def thirdParty = "${rootDir}/third_party"
+
+android {
+    namespace 'com.gt4recomp.android'
+    compileSdk 35
+    ndkVersion '29.0.14206865'
+
+    defaultConfig {
+        applicationId 'com.gt4recomp.android'
+        minSdk 33      // backtrace() di execinfo.h (crash.cpp) esiste da Android 13
+        targetSdk 35
+        versionCode 1
+        versionName '0.1'
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DPS2_RECOMP_DIR=${recomp}",
+                          "-DPS2_GENERATED=${recomp}/generated/gt4",
+                          "-DGT4_THIRD_PARTY=${thirdParty}",
+                          "-DANDROID_STL=c++_static",
+                          // al massimo 4 compilazioni insieme: le unità generate sono grandi e il PC resta usabile
+                          "-DCMAKE_JOB_POOLS=compile=4;link=1",
+                          "-DCMAKE_JOB_POOL_COMPILE=compile",
+                          "-DCMAKE_JOB_POOL_LINK=link"
+                // niente FMA: moltiplicazione e somma fuse cambiano i risultati delle unità vettoriali (cxx.sh)
+                cppFlags '-ffp-contract=off'
+                targets 'main', 'SDL2'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.31.6'
+        }
+    }
+
+    sourceSets {
+        main {
+            // core.elf (dal disco, copiato da ps2-native-recomp/games/gt4): solo per uso personale
+            assets.srcDirs = ["${rootDir}/game-assets"]
+        }
+    }
+
+    androidResources {
+        noCompress 'elf'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // firmato con la chiave di debug: l'APK si installa direttamente, non va su nessuno store
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+}

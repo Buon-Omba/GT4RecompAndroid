@@ -1,0 +1,12 @@
+# dipendenze scaricate, build, file locali
+/third_party/
+/build/
+/app/build/
+/app/.cxx/
+/.gradle/
+/local.properties
+# core.elf viene dal disco del gioco: protetto da copyright, mai nei commit
+/game-assets/
+*.apk
+*.iso
+/build-android.log

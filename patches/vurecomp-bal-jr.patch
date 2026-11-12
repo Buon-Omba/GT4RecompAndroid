@@ -1,0 +1,72 @@
+diff --git a/recomp/vurecomp_gen.cpp b/recomp/vurecomp_gen.cpp
+index 7702eed..903a820 100644
+--- a/recomp/vurecomp_gen.cpp
++++ b/recomp/vurecomp_gen.cpp
+@@ -584,13 +584,16 @@ bool vu0_calls(const Program &p, const std::vector<std::uint32_t> &own, const st
+         const Lower l = lower(lo, pc, m, true);
+         return l.supported && l.code.find("vu::kick(") == std::string::npos && !ps2::vu::branch_in_delay_slot(img.data(), m, pc);
+     };
+-    bool calls = false;
++    // calls: un JALR (subroutine da cercare); links: un BAL, la cui subroutine è già nel codice del programma (reachable la segue)
++    // e il cui JR di ritorno torna all'istruzione dopo il BAL, che è tra i returns (GT4: BAL a 0010 e JR vi15)
++    bool calls = false, links = false;
+     for (std::uint32_t pc : own) {
+-        if (!plain(p.code, pc)) return false;
++        if (!plain(p.code, pc)) { if (std::getenv("VURECOMP_WHY")) std::fprintf(stderr, "  vu0_calls: istruzione non semplice a %04X lo=%08X hi=%08X\n", pc, word(p.code, pc), word(p.code, pc + 4)); return false; }
+         std::uint32_t lo, hi;
+         if (lower_of(p.code, pc, lo, hi) && (lo >> 25) == 0x25u) calls = true;
++        if (lower_of(p.code, pc, lo, hi) && (lo >> 25) == 0x21u) links = true;
+     }
+-    if (!calls) return false;
++    if (!calls && !links) { if (std::getenv("VURECOMP_WHY")) std::fprintf(stderr, "  vu0_calls: nessun JALR (salti a registro solo JR)\n"); return false; }
+     c.code = p.code;
+     std::vector<std::uint8_t> used(512, 0), mine(512, 0);
+     for (std::uint32_t pc : own) used[pc >> 3] = mine[pc >> 3] = 1;
+@@ -603,7 +606,7 @@ bool vu0_calls(const Program &p, const std::vector<std::uint32_t> &own, const st
+     if (peers)
+         for (const Program &q : *peers)
+             if (q.unit == 0 && q.code.size() == m + 1u) candidates.emplace_back(q.entry & m, &q);
+-    for (const auto &[entry, peer] : candidates) {
++    if (calls) for (const auto &[entry, peer] : candidates) {
+         if (mine[entry >> 3] || std::any_of(c.subs.begin(), c.subs.end(), [&](const auto &s) { return s.first == entry; })) continue;
+         const std::vector<std::uint8_t> &img = peer ? peer->code : p.code;
+         const std::vector<std::uint32_t> set = ps2::vu::reachable(img.data(), m, entry);
+@@ -623,7 +626,7 @@ bool vu0_calls(const Program &p, const std::vector<std::uint32_t> &own, const st
+         }
+         c.subs.emplace_back(entry, ps2::vu::program_key(img.data(), set, entry));
+     }
+-    if (c.subs.empty()) return false;
++    if (c.subs.empty() && calls) { if (std::getenv("VURECOMP_WHY")) std::fprintf(stderr, "  vu0_calls: nessuna subroutine trovata\n"); return false; }
+     for (std::uint32_t pc = 0; pc <= m; pc += 8)
+         if (used[pc >> 3]) c.pcs.push_back(pc);
+     for (std::uint32_t pc : own) {
+@@ -650,7 +653,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
+         for (std::uint32_t pc : pcs)
+             if (!(word(p0.code, pc + 4) & 0x80000000u) && ps2::vu::is_jump_register(word(p0.code, pc))) jumps = true;
+         if (jumps) {
+-            if (!vu0_calls(p0, pcs, peers, calls)) return {};
++            if (!vu0_calls(p0, pcs, peers, calls)) { if (std::getenv("VURECOMP_WHY")) std::fprintf(stderr, "  perché: vu0_calls\n"); return {}; }
+             dyn = true;
+             merged = Program{p0.key, p0.entry, calls.code, 0};
+             pcs = calls.pcs;
+@@ -658,7 +661,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
+     }
+     const Program &p = dyn ? merged : p0;
+     const ps2::vu::StallPlan plan = ps2::vu::stall_plan(p.code.data(), kMask, pcs, p.entry, dyn ? &calls.targets : nullptr);
+-    if (!plan.ok) return {};
++    if (!plan.ok) { if (std::getenv("VURECOMP_WHY")) std::fprintf(stderr, "  perché: stall_plan\n"); return {}; }
+     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
+     std::map<std::uint32_t, Lower> lowers;
+     bool any_status = p.unit == 0, any_flags = false, any_q = false, any_status_low = false;
+@@ -671,7 +674,10 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
+         any_status_low = any_status_low || l.reads_status_low;
+         any_flags = any_flags || l.reads_flags;
+         any_q = any_q || l.code.find("fl.end_q(") != std::string::npos;
+-        if (p.unit == 0 && (!l.supported || (l.jump && !dyn) || l.code.find("vu::kick(") != std::string::npos)) return {};
++        if (p.unit == 0 && (!l.supported || (l.jump && !dyn) || l.code.find("vu::kick(") != std::string::npos)) {
++            if (std::getenv("VURECOMP_WHY")) std::fprintf(stderr, "  perché: istruzione a %04X lo=%08X hi=%08X supported=%d jump=%d kick=%d\n", pc, lo, hi, l.supported, l.jump, l.code.find("vu::kick(") != std::string::npos);
++            return {};
++        }
+         lowers[pc] = l;
+     }
+     std::map<std::uint32_t, bool> live_in;
