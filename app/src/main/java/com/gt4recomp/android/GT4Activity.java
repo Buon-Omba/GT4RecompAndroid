@@ -4,6 +4,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.RelativeLayout;
 
@@ -28,6 +30,11 @@ public class GT4Activity extends SDLActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // tutto lo schermo, anche la zona del foro della fotocamera
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        getWindow().setAttributes(lp);
+        immersive();
         if (mLayout != null) {
             mOverlay = new TouchOverlay(this);
             mLayout.addView(mOverlay, new RelativeLayout.LayoutParams(
@@ -35,9 +42,25 @@ public class GT4Activity extends SDLActivity {
         }
     }
 
+    /** Schermo intero: barre di sistema nascoste, tornano per un momento scorrendo dal bordo. */
+    private void immersive() {
+        getWindow().setDecorFitsSystemWindows(false);
+        WindowInsetsController c = getWindow().getInsetsController();
+        if (c == null) return;
+        c.hide(WindowInsets.Type.systemBars());
+        c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) immersive();  // SDL o il sistema possono averle rimesse
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        immersive();
         if (mOverlay != null) mOverlay.start();
     }
 

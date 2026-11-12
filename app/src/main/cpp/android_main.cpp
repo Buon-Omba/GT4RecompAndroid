@@ -2,6 +2,7 @@
 // GT4Activity.getArguments() (core.elf, --disc, --window, --game-dir, --memcard). Il main del
 // ricompilatore (host/main.cpp) è compilato come ps2_host_main. stdout e stderr vanno nel log
 // di Android (logcat, etichetta GT4).
+#include <SDL.h>
 #include <android/log.h>
 
 #include <cstdio>
@@ -37,6 +38,8 @@ void log_pipe() {
 
 extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     log_pipe();
+    // solo orizzontale: con la finestra ridimensionabile SDL lascerebbe ruotare anche in verticale
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     for (int i = 0; i < argc; ++i) std::fprintf(stderr, "[android] argv[%d] = %s\n", i, argv[i]);
     return ps2_host_main(argc, argv);
 }

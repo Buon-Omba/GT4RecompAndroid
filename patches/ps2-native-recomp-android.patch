@@ -100,7 +100,7 @@ index 2338b4b..1e1843c 100644
              endforeach()
              # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
 diff --git a/host/window.cpp b/host/window.cpp
-index 430d27b..cb105d2 100644
+index 430d27b..1f6aafa 100644
 --- a/host/window.cpp
 +++ b/host/window.cpp
 @@ -31,6 +31,10 @@
@@ -138,6 +138,43 @@ index 430d27b..cb105d2 100644
      if (pad) {
          for (const PadBinding &b : kPadButtons)
              if (b.button != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, b.button)) pressed |= b.mask;
+@@ -1861,6 +1875,12 @@ bool open_window(bool fullscreen) {
+     Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
+ #ifdef __APPLE__
+     if (!std::getenv("PS2_SDL_RENDERER")) flags |= SDL_WINDOW_METAL;
++#endif
++#ifdef __ANDROID__
++    // Android: senza un flag grafico SDL collega la superficie a OpenGL ES (EGL) e Vulkan (wgpu) non può più usarla
++    // (ERROR_NATIVE_WINDOW_IN_USE_KHR); con SDL_WINDOW_VULKAN la superficie resta libera per wgpu
++    if (!std::getenv("PS2_SDL_RENDERER")) flags |= SDL_WINDOW_VULKAN;
++    flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;  // SDL nasconde le barre di sistema (modalità immersiva)
+ #endif
+     g_game_title = ps2::os::env("PS2_WINDOW_TITLE");
+     const std::string initial_title = g_game_title.empty() ? g_speed_title : g_game_title + "   |   " + g_speed_title;
+diff --git a/runtime/include/ps2/os.hpp b/runtime/include/ps2/os.hpp
+index bf1c207..88b1904 100644
+--- a/runtime/include/ps2/os.hpp
++++ b/runtime/include/ps2/os.hpp
+@@ -38,6 +38,19 @@ inline std::FILE *open(const std::string &text, const char *mode) {
+ #ifdef _WIN32
+     return _wfopen(path(text).c_str(), std::wstring(mode, mode + std::strlen(mode)).c_str());
+ #else
++#ifdef __ANDROID__
++    // Android: l'immagine scelta con il selettore arriva come /proc/self/fd/<n>, un descrittore che l'app Java tiene aperto.
++    // Riaprirla per percorso non è permesso: si duplica il descrittore (in lettura) e lo si legge da capo.
++    static constexpr char kFd[] = "/proc/self/fd/";
++    if (text.compare(0, sizeof kFd - 1, kFd) == 0 && mode[0] == 'r' && !std::strchr(mode, '+')) {
++        const int fd = ::dup(std::atoi(text.c_str() + sizeof kFd - 1));
++        if (fd < 0) return nullptr;
++        ::lseek(fd, 0, SEEK_SET);
++        std::FILE *file = ::fdopen(fd, mode);
++        if (!file) ::close(fd);
++        return file;
++    }
++#endif
+     return std::fopen(text.c_str(), mode);
+ #endif
+ }
 diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
 index 88e7171..45024c7 100644
 --- a/runtime/include/ps2/system.hpp
