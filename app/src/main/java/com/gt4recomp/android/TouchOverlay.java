@@ -17,35 +17,35 @@ import java.util.ArrayList;
 /**
  * Comandi sullo schermo e sterzo col giroscopio, sopra la superficie del gioco (telefono in orizzontale).
  *
- * In basso FRENO (quadrato) a sinistra e GAS (croce) a destra; a metà la croce direzionale e i quattro tasti
- * per i menu; in alto L1/L2, R1/R2, SELECT, START e GIRO (sterzo col giroscopio acceso/spento: quando si
- * accende, la posizione del telefono in quel momento diventa il centro). Lo sterzo è la rotazione del
- * telefono tenuto come un volante, attorno all'asse perpendicolare allo schermo, rispetto al centro:
- * zona morta di 2 gradi, sterzata piena a 30. Va sulla levetta sinistra del controller.
+ * A sinistra l'analogico (levetta sinistra del controller) e sotto FRENO (quadrato); a destra GAS (croce) e sopra, affiancati,
+ * triangolo e cerchio, grandi la metà del pedale; in alto L1/L2, R1/R2, SELECT, START e GIRO (sterzo col giroscopio acceso/spento:
+ * quando si accende, la posizione del telefono in quel momento diventa il centro). Lo sterzo è la rotazione del telefono tenuto come
+ * un volante, attorno all'asse perpendicolare allo schermo, rispetto al centro: zona morta di 2 gradi, sterzata piena a 30. Va sulla
+ * levetta sinistra, tranne mentre si tocca l'analogico, che ha la precedenza.
  *
  * Lo stato va al codice nativo con nativeSetPad (android_touch.cpp), letto a ogni fotogramma.
  */
 public class TouchOverlay extends View implements SensorEventListener {
     // bit del controller PS2 (window.cpp, enum Button)
-    static final int SELECT = 1, START = 1 << 3, UP = 1 << 4, RIGHT = 1 << 5, DOWN = 1 << 6, LEFT = 1 << 7;
+    static final int SELECT = 1, START = 1 << 3;
     static final int L2 = 1 << 8, R2 = 1 << 9, L1 = 1 << 10, R1 = 1 << 11;
     static final int TRIANGLE = 1 << 12, CIRCLE = 1 << 13, CROSS = 1 << 14, SQUARE = 1 << 15;
 
     static final float DEAD_ZONE_DEG = 2f, FULL_LOCK_DEG = 30f;
+    static final float STICK_DEAD_ZONE = 0.08f;
 
-    private static native void nativeSetPad(int buttons, boolean steerOn, float steer, float lookX, float lookY);
+    private static native void nativeSetPad(int buttons, boolean steerOn, float steer, boolean stickOn, float stickX, float stickY);
 
     private static final class Control {
         final String label;
         final int mask;
-        final boolean round, gyro;
+        final boolean gyro;
         final RectF box = new RectF();
         boolean down;
 
-        Control(String label, int mask, boolean round, boolean gyro) {
+        Control(String label, int mask, boolean gyro) {
             this.label = label;
             this.mask = mask;
-            this.round = round;
             this.gyro = gyro;
         }
     }
@@ -61,26 +61,25 @@ public class TouchOverlay extends View implements SensorEventListener {
     private boolean mGyroOn = true, mCalibrate = true, mNativeReady = true;
     private float mCenterX, mCenterY = 1f, mGx, mGy, mSteer;
 
+    // analogico: centro e raggio sullo schermo, il dito che lo muove (-1 nessuno) e la posizione da -1 a 1
+    private float mStickCx, mStickCy, mStickR;
+    private int mStickPointer = -1;
+    private float mStickX, mStickY;
+
     public TouchOverlay(Context context) {
         super(context);
-        mControls.add(new Control("L2", L2, false, false));
-        mControls.add(new Control("L1", L1, false, false));
-        mControls.add(new Control("R1", R1, false, false));
-        mControls.add(new Control("R2", R2, false, false));
-        mControls.add(new Control("SELECT", SELECT, false, false));
-        mGyroButton = new Control("GIRO", 0, false, true);
+        mControls.add(new Control("L2", L2, false));
+        mControls.add(new Control("L1", L1, false));
+        mControls.add(new Control("R1", R1, false));
+        mControls.add(new Control("R2", R2, false));
+        mControls.add(new Control("SELECT", SELECT, false));
+        mGyroButton = new Control("GIRO", 0, true);
         mControls.add(mGyroButton);
-        mControls.add(new Control("START", START, false, false));
-        mControls.add(new Control("▲", UP, false, false));
-        mControls.add(new Control("▼", DOWN, false, false));
-        mControls.add(new Control("◀", LEFT, false, false));
-        mControls.add(new Control("▶", RIGHT, false, false));
-        mControls.add(new Control("△", TRIANGLE, true, false));
-        mControls.add(new Control("○", CIRCLE, true, false));
-        mControls.add(new Control("✕", CROSS, true, false));
-        mControls.add(new Control("□", SQUARE, true, false));
-        mControls.add(new Control("FRENO □", SQUARE, false, false));
-        mControls.add(new Control("GAS ✕", CROSS, false, false));
+        mControls.add(new Control("START", START, false));
+        mControls.add(new Control("△", TRIANGLE, false));
+        mControls.add(new Control("○", CIRCLE, false));
+        mControls.add(new Control("FRENO □", SQUARE, false));
+        mControls.add(new Control("GAS ✕", CROSS, false));
 
         mFill.setStyle(Paint.Style.FILL);
         mLine.setStyle(Paint.Style.STROKE);
@@ -105,6 +104,7 @@ public class TouchOverlay extends View implements SensorEventListener {
         if (mSensors != null) mSensors.unregisterListener(this);
         mButtons = 0;
         mSteer = 0;
+        releaseStick();
         for (Control c : mControls) c.down = false;
         send();
     }
@@ -124,21 +124,18 @@ public class TouchOverlay extends View implements SensorEventListener {
         set("SELECT", mid - 31 * u, 3 * u, mid - 13 * u, 12 * u);
         set("GIRO", mid - 9 * u, 3 * u, mid + 9 * u, 12 * u);
         set("START", mid + 13 * u, 3 * u, mid + 31 * u, 12 * u);
-        // croce direzionale
-        float dx = 22 * u, dy = 45 * u, a = 6.5f * u, b = 19.5f * u;
-        set("▲", dx - a, dy - b, dx + a, dy - a);
-        set("▼", dx - a, dy + a, dx + a, dy + b);
-        set("◀", dx - b, dy - a, dx - a, dy + a);
-        set("▶", dx + a, dy - a, dx + b, dy + a);
-        // tasti dei menu
-        float fx = w - 22 * u, fy = 45 * u, d = 13 * u, r = 7 * u;
-        set("△", fx - r, fy - d - r, fx + r, fy - d + r);
-        set("○", fx + d - r, fy - r, fx + d + r, fy + r);
-        set("✕", fx - r, fy + d - r, fx + r, fy + d + r);
-        set("□", fx - d - r, fy - r, fx - d + r, fy + r);
         // pedali
-        set("FRENO □", 3 * u, 68 * u, 36 * u, 97 * u);
-        set("GAS ✕", w - 36 * u, 68 * u, w - 3 * u, 97 * u);
+        float pl = 3 * u, pr = 36 * u, pt = 68 * u, pb = 97 * u;  // misura del pedale: 33 x 29
+        set("FRENO □", pl, pt, pr, pb);
+        set("GAS ✕", w - pr, pt, w - pl, pb);
+        // triangolo e cerchio sopra il GAS, affiancati, ognuno metà larghezza e metà altezza del pedale
+        float gl = w - pr, gr = w - pl, half = (gr - gl) / 2f, bh = (pb - pt) / 2f, gap = 2 * u;
+        set("△", gl, pt - gap - bh, gl + half - gap / 2f, pt - gap);
+        set("○", gl + half + gap / 2f, pt - gap - bh, gr, pt - gap);
+        // analogico a sinistra, sopra il FRENO
+        mStickR = 15 * u;
+        mStickCx = (pl + pr) / 2f;
+        mStickCy = 43 * u;
     }
 
     private void set(String label, float l, float t, float r, float b) {
@@ -155,16 +152,18 @@ public class TouchOverlay extends View implements SensorEventListener {
             mFill.setColor(lit ? 0x70FFFFFF : 0x28FFFFFF);
             mLine.setColor(0x90FFFFFF);
             float rad = Math.min(c.box.width(), c.box.height()) * 0.25f;
-            if (c.round) {
-                canvas.drawOval(c.box, mFill);
-                canvas.drawOval(c.box, mLine);
-            } else {
-                canvas.drawRoundRect(c.box, rad, rad, mFill);
-                canvas.drawRoundRect(c.box, rad, rad, mLine);
-            }
+            canvas.drawRoundRect(c.box, rad, rad, mFill);
+            canvas.drawRoundRect(c.box, rad, rad, mLine);
             float ty = c.box.centerY() - (mText.descent() + mText.ascent()) / 2f;
             canvas.drawText(c.label, c.box.centerX(), ty, mText);
         }
+        // analogico: la base e la levetta
+        mFill.setColor(0x20FFFFFF);
+        mLine.setColor(0x90FFFFFF);
+        canvas.drawCircle(mStickCx, mStickCy, mStickR, mFill);
+        canvas.drawCircle(mStickCx, mStickCy, mStickR, mLine);
+        mFill.setColor(mStickPointer >= 0 ? 0x90FFFFFF : 0x50FFFFFF);
+        canvas.drawCircle(mStickCx + mStickX * mStickR, mStickCy + mStickY * mStickR, mStickR * 0.42f, mFill);
         // indicatore dello sterzo sotto GIRO
         if (mGyroOn) {
             RectF g = mGyroButton.box;
@@ -181,7 +180,22 @@ public class TouchOverlay extends View implements SensorEventListener {
     @Override
     public boolean onTouchEvent(MotionEvent e) {
         int action = e.getActionMasked();
-        int lifted = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) ? e.getActionIndex() : -1;
+        int index = e.getActionIndex();
+        // l'analogico è del dito che lo ha toccato per primo, anche quando poi esce dal cerchio
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (mStickPointer < 0 && Math.hypot(e.getX(index) - mStickCx, e.getY(index) - mStickCy) <= mStickR * 1.3f) {
+                mStickPointer = e.getPointerId(index);
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            }
+        }
+        if (action == MotionEvent.ACTION_CANCEL) releaseStick();
+        if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) && e.getPointerId(index) == mStickPointer) releaseStick();
+        if (mStickPointer >= 0) {
+            int i = e.findPointerIndex(mStickPointer);
+            if (i >= 0) moveStick(e.getX(i), e.getY(i));
+        }
+
+        int lifted = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) ? index : -1;
         boolean cancel = action == MotionEvent.ACTION_CANCEL;
         int buttons = 0;
         boolean gyroTouched = false;
@@ -190,7 +204,7 @@ public class TouchOverlay extends View implements SensorEventListener {
             c.down = false;
             if (!cancel)
                 for (int i = 0; i < e.getPointerCount(); ++i) {
-                    if (i == lifted) continue;
+                    if (i == lifted || e.getPointerId(i) == mStickPointer) continue;
                     if (hit(c, e.getX(i), e.getY(i))) c.down = true;
                 }
             if (c.down) buttons |= c.mask;
@@ -208,6 +222,32 @@ public class TouchOverlay extends View implements SensorEventListener {
         send();
         invalidate();
         return true;  // i tocchi non arrivano al gioco come mouse
+    }
+
+    private void moveStick(float x, float y) {
+        float dx = (x - mStickCx) / mStickR, dy = (y - mStickCy) / mStickR;
+        float len = (float) Math.hypot(dx, dy);
+        if (len > 1f) {
+            dx /= len;
+            dy /= len;
+            len = 1f;
+        }
+        if (len < STICK_DEAD_ZONE) {
+            dx = 0;
+            dy = 0;
+        } else {  // la zona morta non toglie corsa: dal bordo della zona morta al bordo del cerchio si va da 0 a 1
+            float scale = (len - STICK_DEAD_ZONE) / (1f - STICK_DEAD_ZONE) / len;
+            dx *= scale;
+            dy *= scale;
+        }
+        mStickX = dx;
+        mStickY = dy;
+    }
+
+    private void releaseStick() {
+        mStickPointer = -1;
+        mStickX = 0;
+        mStickY = 0;
     }
 
     private static boolean hit(Control c, float x, float y) {
@@ -253,7 +293,7 @@ public class TouchOverlay extends View implements SensorEventListener {
     private void send() {
         if (!mNativeReady) return;
         try {
-            nativeSetPad(mButtons, mGyroOn, mGyroOn ? mSteer : 0f, 0f, 0f);
+            nativeSetPad(mButtons, mGyroOn, mGyroOn ? mSteer : 0f, mStickPointer >= 0, mStickX, mStickY);
         } catch (UnsatisfiedLinkError notLoaded) {
             mNativeReady = false;  // libmain.so non caricata: SDL mostra già l'errore
         }

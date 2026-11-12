@@ -20,8 +20,9 @@ namespace {
 // tasti nell'ordine dei bit del controller PS2 (window.cpp: kSelect = bit 0 ... kSquare = bit 15)
 std::atomic<std::uint32_t> g_buttons{0};
 // sterzo da -1 (tutto a sinistra) a 1 (tutto a destra), in millesimi; la levetta destra per la visuale
-std::atomic<int> g_steer{0}, g_look_x{0}, g_look_y{0};
-std::atomic<bool> g_steer_on{false};
+// analogico sullo schermo (levetta sinistra), da -1 a 1 in millesimi; quando lo si tocca ha la precedenza sul giroscopio
+std::atomic<int> g_steer{0}, g_stick_x{0}, g_stick_y{0};
+std::atomic<bool> g_steer_on{false}, g_stick_on{false};
 
 std::uint8_t to_axis(int thousandths) {
     const int v = 128 + static_cast<int>(std::lround(std::clamp(thousandths, -1000, 1000) * 127 / 1000.0));
@@ -33,11 +34,15 @@ namespace ps2::android {
 
 void read_touch(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, std::uint8_t &rx, std::uint8_t &ry, std::uint8_t &l2,
                 std::uint8_t &r2) {
-    (void)ly, (void)l2, (void)r2;
+    (void)rx, (void)ry, (void)l2, (void)r2;
     pressed |= static_cast<std::uint16_t>(g_buttons.load(std::memory_order_relaxed));
-    if (g_steer_on.load(std::memory_order_relaxed) && lx == 0x80) lx = to_axis(g_steer.load(std::memory_order_relaxed));
-    if (rx == 0x80) rx = to_axis(g_look_x.load(std::memory_order_relaxed));
-    if (ry == 0x80) ry = to_axis(g_look_y.load(std::memory_order_relaxed));
+    if (lx != 0x80 || ly != 0x80) return;  // un controller vero o la tastiera muovono già la levetta
+    if (g_stick_on.load(std::memory_order_relaxed)) {
+        lx = to_axis(g_stick_x.load(std::memory_order_relaxed));
+        ly = to_axis(g_stick_y.load(std::memory_order_relaxed));
+    } else if (g_steer_on.load(std::memory_order_relaxed)) {
+        lx = to_axis(g_steer.load(std::memory_order_relaxed));
+    }
 }
 
 void frame_hint() {
@@ -85,14 +90,15 @@ void frame_hint() {
 
 extern "C" {
 
-// com.gt4recomp.android.TouchOverlay.nativeSetPad(int buttons, boolean steerOn, float steer, float lookX, float lookY)
+// com.gt4recomp.android.TouchOverlay.nativeSetPad(int buttons, boolean steerOn, float steer, boolean stickOn, float stickX, float stickY)
 JNIEXPORT void JNICALL Java_com_gt4recomp_android_TouchOverlay_nativeSetPad(JNIEnv *, jclass, jint buttons, jboolean steer_on, jfloat steer,
-                                                                             jfloat look_x, jfloat look_y) {
+                                                                             jboolean stick_on, jfloat stick_x, jfloat stick_y) {
     g_buttons.store(static_cast<std::uint32_t>(buttons) & 0xFFFFu, std::memory_order_relaxed);
     g_steer_on.store(steer_on != JNI_FALSE, std::memory_order_relaxed);
     g_steer.store(static_cast<int>(std::lround(steer * 1000.0f)), std::memory_order_relaxed);
-    g_look_x.store(static_cast<int>(std::lround(look_x * 1000.0f)), std::memory_order_relaxed);
-    g_look_y.store(static_cast<int>(std::lround(look_y * 1000.0f)), std::memory_order_relaxed);
+    g_stick_x.store(static_cast<int>(std::lround(stick_x * 1000.0f)), std::memory_order_relaxed);
+    g_stick_y.store(static_cast<int>(std::lround(stick_y * 1000.0f)), std::memory_order_relaxed);
+    g_stick_on.store(stick_on != JNI_FALSE, std::memory_order_relaxed);
 }
 
 }  // extern "C"
