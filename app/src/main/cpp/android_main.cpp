@@ -62,6 +62,8 @@ extern "C" __attribute__((visibility("default"))) int SDL_main(int argc, char *a
     static std::vector<std::string> extra;
     // telefono: un'immagine sì e una no (30 al secondo a velocità piena); env.txt con PS2_FRAMESKIP=0 lo toglie
     setenv("PS2_FRAMESKIP", "1", 0);
+    // il filtro 'sharp_edges' (predefinito sul PC) costa molto alla GPU del telefono: 'crisp' è il più leggero
+    setenv("PS2_LOOK", "crisp", 0);
     if (!game_dir.empty()) {
         for (const std::string &kv : read_lines(game_dir + "/env.txt")) {
             const auto eq = kv.find('=');
