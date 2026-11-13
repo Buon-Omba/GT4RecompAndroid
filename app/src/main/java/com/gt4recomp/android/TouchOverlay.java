@@ -23,6 +23,9 @@ import java.util.ArrayList;
  * un volante, attorno all'asse perpendicolare allo schermo, rispetto al centro: zona morta di 2 gradi, sterzata piena a 30. Va sulla
  * levetta sinistra, tranne mentre si tocca l'analogico, che ha la precedenza.
  *
+ * Accanto a SELECT c'è SALVA (salvataggio rapido dello stato, come F5 sul PC) e accanto a START c'è DEBUG (il menu di debug di
+ * GT4Activity). Dal menu i comandi si possono nascondere: resta solo DEBUG, per rimetterli.
+ *
  * Lo stato va al codice nativo con nativeSetPad (android_touch.cpp), letto a ogni fotogramma.
  */
 public class TouchOverlay extends View implements SensorEventListener {
@@ -36,22 +39,35 @@ public class TouchOverlay extends View implements SensorEventListener {
 
     private static native void nativeSetPad(int buttons, boolean steerOn, float steer, boolean stickOn, float stickX, float stickY);
 
+    /** Le azioni dei pulsanti che non sono tasti del controller. */
+    interface Actions {
+        void quickSave();
+        void openDebugMenu();
+    }
+
     private static final class Control {
         final String label;
         final int mask;
         final boolean gyro;
+        final Runnable action;  // pulsante che fa qualcosa invece di premere un tasto (null: tasto del controller)
         final RectF box = new RectF();
         boolean down;
 
         Control(String label, int mask, boolean gyro) {
+            this(label, mask, gyro, null);
+        }
+
+        Control(String label, int mask, boolean gyro, Runnable action) {
             this.label = label;
             this.mask = mask;
             this.gyro = gyro;
+            this.action = action;
         }
     }
 
     private final ArrayList<Control> mControls = new ArrayList<>();
-    private final Control mGyroButton;
+    private final Control mGyroButton, mDebugButton;
+    private boolean mHidden;  // comandi nascosti dal menu di debug: resta solo DEBUG
     private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG), mLine = new Paint(Paint.ANTI_ALIAS_FLAG), mText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final SensorManager mSensors;
     private final Sensor mGravity;
@@ -66,8 +82,9 @@ public class TouchOverlay extends View implements SensorEventListener {
     private int mStickPointer = -1;
     private float mStickX, mStickY;
 
-    public TouchOverlay(Context context) {
+    public TouchOverlay(Context context, Actions actions) {
         super(context);
+        mControls.add(new Control("SALVA", 0, false, actions::quickSave));
         mControls.add(new Control("L2", L2, false));
         mControls.add(new Control("L1", L1, false));
         mControls.add(new Control("R1", R1, false));
@@ -76,6 +93,8 @@ public class TouchOverlay extends View implements SensorEventListener {
         mGyroButton = new Control("GIRO", 0, true);
         mControls.add(mGyroButton);
         mControls.add(new Control("START", START, false));
+        mDebugButton = new Control("DEBUG", 0, false, actions::openDebugMenu);
+        mControls.add(mDebugButton);
         mControls.add(new Control("△", TRIANGLE, false));
         mControls.add(new Control("○", CIRCLE, false));
         mControls.add(new Control("FRENO □", SQUARE, false));
@@ -92,6 +111,19 @@ public class TouchOverlay extends View implements SensorEventListener {
         mRawAccelerometer = gravity == null;
         mGravity = gravity != null ? gravity : (mSensors != null ? mSensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) : null);
         setHapticFeedbackEnabled(true);
+    }
+
+    boolean hidden() {
+        return mHidden;
+    }
+
+    void setHidden(boolean hidden) {
+        mHidden = hidden;
+        mButtons = 0;
+        releaseStick();
+        for (Control c : mControls) c.down = false;
+        send();
+        invalidate();
     }
 
     void start() {
@@ -124,6 +156,8 @@ public class TouchOverlay extends View implements SensorEventListener {
         set("SELECT", mid - 31 * u, 3 * u, mid - 13 * u, 12 * u);
         set("GIRO", mid - 9 * u, 3 * u, mid + 9 * u, 12 * u);
         set("START", mid + 13 * u, 3 * u, mid + 31 * u, 12 * u);
+        set("SALVA", mid - 53 * u, 3 * u, mid - 35 * u, 12 * u);
+        set("DEBUG", mid + 35 * u, 3 * u, mid + 53 * u, 12 * u);
         // pedali
         float pl = 3 * u, pr = 36 * u, pt = 68 * u, pb = 97 * u;  // misura del pedale: 33 x 29
         set("FRENO □", pl, pt, pr, pb);
@@ -148,7 +182,8 @@ public class TouchOverlay extends View implements SensorEventListener {
     @Override
     protected void onDraw(Canvas canvas) {
         for (Control c : mControls) {
-            boolean lit = c.down || (c.gyro && mGyroOn);
+            if (mHidden && c != mDebugButton) continue;
+            boolean lit = c.down || (c.gyro && mGyroOn && !mHidden);
             mFill.setColor(lit ? 0x70FFFFFF : 0x28FFFFFF);
             mLine.setColor(0x90FFFFFF);
             float rad = Math.min(c.box.width(), c.box.height()) * 0.25f;
@@ -157,6 +192,7 @@ public class TouchOverlay extends View implements SensorEventListener {
             float ty = c.box.centerY() - (mText.descent() + mText.ascent()) / 2f;
             canvas.drawText(c.label, c.box.centerX(), ty, mText);
         }
+        if (mHidden) return;
         // analogico: la base e la levetta
         mFill.setColor(0x20FFFFFF);
         mLine.setColor(0x90FFFFFF);
@@ -183,7 +219,7 @@ public class TouchOverlay extends View implements SensorEventListener {
         int index = e.getActionIndex();
         // l'analogico è del dito che lo ha toccato per primo, anche quando poi esce dal cerchio
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
-            if (mStickPointer < 0 && Math.hypot(e.getX(index) - mStickCx, e.getY(index) - mStickCy) <= mStickR * 1.3f) {
+            if (!mHidden && mStickPointer < 0 && Math.hypot(e.getX(index) - mStickCx, e.getY(index) - mStickCy) <= mStickR * 1.3f) {
                 mStickPointer = e.getPointerId(index);
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
             }
@@ -202,7 +238,7 @@ public class TouchOverlay extends View implements SensorEventListener {
         for (Control c : mControls) {
             boolean was = c.down;
             c.down = false;
-            if (!cancel)
+            if (!cancel && (!mHidden || c == mDebugButton))
                 for (int i = 0; i < e.getPointerCount(); ++i) {
                     if (i == lifted || e.getPointerId(i) == mStickPointer) continue;
                     if (hit(c, e.getX(i), e.getY(i))) c.down = true;
@@ -211,6 +247,7 @@ public class TouchOverlay extends View implements SensorEventListener {
             if (c.down && !was) {
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 if (c.gyro) gyroTouched = true;
+                if (c.action != null) post(c.action);  // dopo questo tocco (il menu di debug apre una finestra)
             }
         }
         if (gyroTouched) {
@@ -293,7 +330,7 @@ public class TouchOverlay extends View implements SensorEventListener {
     private void send() {
         if (!mNativeReady) return;
         try {
-            nativeSetPad(mButtons, mGyroOn, mGyroOn ? mSteer : 0f, mStickPointer >= 0, mStickX, mStickY);
+            nativeSetPad(mButtons, mGyroOn && !mHidden, mGyroOn && !mHidden ? mSteer : 0f, mStickPointer >= 0, mStickX, mStickY);
         } catch (UnsatisfiedLinkError notLoaded) {
             mNativeReady = false;  // libmain.so non caricata: SDL mostra già l'errore
         }

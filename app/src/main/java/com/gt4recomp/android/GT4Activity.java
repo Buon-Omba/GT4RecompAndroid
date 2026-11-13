@@ -1,7 +1,12 @@
 package com.gt4recomp.android;
 
+import android.app.AlertDialog;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.KeyEvent;
+import android.widget.Toast;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 import android.view.WindowInsets;
@@ -12,14 +17,20 @@ import android.widget.RelativeLayout;
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * Il gioco: SDLActivity carica libSDL2.so e libmain.so e chiama SDL_main con getArguments().
- * Sopra la superficie del gioco c'è la TouchOverlay (comandi touch e sterzo col giroscopio).
+ * Sopra la superficie del gioco c'è la TouchOverlay (comandi touch e sterzo col giroscopio), con SALVA e DEBUG.
+ *
+ * Il salvataggio e il caricamento rapido sono quelli del runtime (F5 e F8 sul PC, window.cpp): arrivano al gioco come tasti
+ * della tastiera, attraverso SDL. Il menu di debug è una finestra di Android.
  */
-public class GT4Activity extends SDLActivity {
+public class GT4Activity extends SDLActivity implements TouchOverlay.Actions {
     private static final String TAG = "GT4";
     // l'immagine scelta con il selettore di Android resta aperta finché il gioco gira: il codice nativo la legge
     // da /proc/self/fd/<n>
@@ -37,7 +48,7 @@ public class GT4Activity extends SDLActivity {
         immersive();
         smallerSurface();
         if (mLayout != null) {
-            mOverlay = new TouchOverlay(this);
+            mOverlay = new TouchOverlay(this, this);
             mLayout.addView(mOverlay, new RelativeLayout.LayoutParams(
                     RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT));
         }
@@ -92,6 +103,110 @@ public class GT4Activity extends SDLActivity {
     protected void onPause() {
         if (mOverlay != null) mOverlay.stop();
         super.onPause();
+    }
+
+    // ------------------------------------------------------------------------------------------------ salvataggio e menu di debug
+
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+
+    /** Un tasto della tastiera al gioco (SDL lo traduce: KEYCODE_F5 diventa F5 per window.cpp). */
+    private void pressKey(int keyCode) {
+        try {
+            SDLActivity.onNativeKeyDown(keyCode);
+            mHandler.postDelayed(() -> SDLActivity.onNativeKeyUp(keyCode), 120);
+        } catch (UnsatisfiedLinkError notLoaded) {
+            Toast.makeText(this, "Il gioco non è ancora partito", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void quickSave() {
+        final long asked = System.currentTimeMillis();
+        pressKey(KeyEvent.KEYCODE_F5);
+        // il runtime scrive gt4/states/quick_<data>_f<fotogramma>.state alla fine del fotogramma: dopo un momento si guarda se c'è
+        mHandler.postDelayed(() -> {
+            File newest = newestQuickState();
+            boolean saved = newest != null && newest.lastModified() >= asked - 1000;
+            Toast.makeText(this, saved ? "Stato salvato" : "Salvataggio non riuscito (vedi il log GT4)", Toast.LENGTH_SHORT).show();
+        }, 2500);
+    }
+
+    private File newestQuickState() {
+        try {
+            File[] files = new File(Game.gameDir(this), "states").listFiles((dir, name) -> name.startsWith("quick_") && name.endsWith(".state"));
+            File newest = null;
+            if (files != null)
+                for (File f : files)
+                    if (newest == null || f.lastModified() > newest.lastModified()) newest = f;
+            return newest;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** gt4/env.txt: le variabili d'ambiente lette all'avvio (android_main.cpp). */
+    private File envFile() throws Exception {
+        return new File(Game.gameDir(this), "env.txt");
+    }
+
+    /** Il frame skip è acceso salvo PS2_FRAMESKIP=0 in env.txt (android_main.cpp lo accende come predefinito). */
+    private boolean frameSkipOn() {
+        try {
+            File f = envFile();
+            if (!f.exists()) return true;
+            for (String line : Files.readAllLines(f.toPath(), StandardCharsets.UTF_8))
+                if (line.trim().startsWith("PS2_FRAMESKIP=")) return !line.trim().equals("PS2_FRAMESKIP=0");
+        } catch (Exception ignored) {
+        }
+        return true;
+    }
+
+    private void setFrameSkip(boolean on) {
+        try {
+            File f = envFile();
+            List<String> lines = new ArrayList<>();
+            if (f.exists())
+                for (String line : Files.readAllLines(f.toPath(), StandardCharsets.UTF_8))
+                    if (!line.trim().startsWith("PS2_FRAMESKIP=")) lines.add(line);
+            lines.add("PS2_FRAMESKIP=" + (on ? "1" : "0"));
+            Files.write(f.toPath(), lines, StandardCharsets.UTF_8);
+            Toast.makeText(this, "Frame skip " + (on ? "acceso" : "spento") + ": vale dal prossimo avvio del gioco", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            Log.e(TAG, "env.txt", e);
+            Toast.makeText(this, "Non riesco a scrivere env.txt", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    public void openDebugMenu() {
+        final boolean skip = frameSkipOn();
+        final boolean hidden = mOverlay != null && mOverlay.hidden();
+        File newest = newestQuickState();
+        final String[] items = {
+            "Salva lo stato (salvataggio rapido)",
+            newest != null ? "Carica l'ultimo stato salvato" : "Carica l'ultimo stato salvato (nessuno finora)",
+            "Filtro dell'immagine: il prossimo",
+            skip ? "Frame skip: acceso → spegnilo (dal prossimo avvio)" : "Frame skip: spento → accendilo (dal prossimo avvio)",
+            hidden ? "Mostra i comandi a schermo" : "Nascondi i comandi a schermo (resta DEBUG)",
+            "Esci dal gioco",
+        };
+        new AlertDialog.Builder(this)
+            .setTitle("Debug")
+            .setItems(items, (dialog, which) -> {
+                switch (which) {
+                case 0: quickSave(); break;
+                case 1:
+                    if (newestQuickState() == null) Toast.makeText(this, "Nessuno stato salvato", Toast.LENGTH_SHORT).show();
+                    else pressKey(KeyEvent.KEYCODE_F8);
+                    break;
+                case 2: pressKey(KeyEvent.KEYCODE_F2); break;
+                case 3: setFrameSkip(!skip); break;
+                case 4: if (mOverlay != null) mOverlay.setHidden(!hidden); break;
+                case 5: finish(); break;
+                }
+            })
+            .setNegativeButton("Chiudi", null)
+            .show();
     }
 
     @Override
