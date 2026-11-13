@@ -1,5 +1,7 @@
 #include "android_touch.hpp"
 
+#include <ps2/video.hpp>
+
 #include <android/performance_hint.h>
 #include <dirent.h>
 #include <jni.h>
@@ -99,6 +101,22 @@ JNIEXPORT void JNICALL Java_com_gt4recomp_android_TouchOverlay_nativeSetPad(JNIE
     g_stick_x.store(static_cast<int>(std::lround(stick_x * 1000.0f)), std::memory_order_relaxed);
     g_stick_y.store(static_cast<int>(std::lround(stick_y * 1000.0f)), std::memory_order_relaxed);
     g_stick_on.store(stick_on != JNI_FALSE, std::memory_order_relaxed);
+}
+
+// menu di debug: FPS mostrati, tetto agli FPS (0 = nessuno), filtro dell'immagine (indice dei look di window.cpp: 0 crisp ... 5 sharp_edges)
+float ps2_shown_fps();
+void ps2_set_fps_cap(int cap);
+
+JNIEXPORT jfloat JNICALL Java_com_gt4recomp_android_TouchOverlay_nativeShownFps(JNIEnv *, jclass) {
+    return ps2_shown_fps();
+}
+
+JNIEXPORT void JNICALL Java_com_gt4recomp_android_TouchOverlay_nativeSetFpsCap(JNIEnv *, jclass, jint cap) {
+    ps2_set_fps_cap(cap);
+}
+
+JNIEXPORT void JNICALL Java_com_gt4recomp_android_TouchOverlay_nativeSetLook(JNIEnv *, jclass, jint look) {
+    if (look >= 0 && look < 6) ps2::set_video_options(static_cast<std::uint32_t>(look));
 }
 
 }  // extern "C"

@@ -423,7 +423,7 @@ index d24a3b7..3ded702 100644
          LV.group = memlog::new_group(c.device, &d);
          ++LV.render_gen;
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
-index f3c0dba..cd32943 100644
+index f3c0dba..847c4f3 100644
 --- a/runtime/src/gs/gs.cpp
 +++ b/runtime/src/gs/gs.cpp
 @@ -55,6 +55,89 @@ constexpr std::uint64_t kFinishDelay = 1000; // EE cycles from the FINISH write
@@ -525,12 +525,69 @@ index f3c0dba..cd32943 100644
  #endif
          }
          ++g_primitives;
-@@ -1430,7 +1513,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -1394,6 +1477,40 @@ void post_present() {
+     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
+ }
+ 
++// Le immagini mostrate davvero (dopo il frame skip) e un tetto a quante se ne mostrano al secondo, per il menu di debug di
++// Android (ps2_shown_fps, ps2_set_fps_cap): un'immagine oltre il tetto conta come presentata ma lo schermo non cambia, come una
++// saltata. 0 = nessun tetto. Il tetto lascia passare un'immagine quando dall'ultima mostrata è passato il suo intervallo meno 8 ms
++// (mezza immagine a 60 Hz): 50 immagini al secondo con tetto 30 diventano 25 regolari (una sì e una no), e un gioco che arriva già
++// sotto il tetto con intervalli irregolari (20, 30, 40 ms su un telefono lento) non perde immagini (con il 90% dell'intervallo
++// ne perdeva: 12 al secondo invece di 25).
++namespace shown {
++std::atomic<int> g_cap{0};
++std::atomic<float> g_fps{0.0f};
++std::atomic<std::int64_t> g_last_ns{0};
++std::int64_t g_window_ns = 0;
++int g_count = 0;
++
++std::int64_t now_ns() {
++    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++
++// true = non mostrarla (oltre il tetto)
++bool over_cap() {
++    const std::int64_t now = now_ns(), last = g_last_ns.load(std::memory_order_relaxed);
++    const int cap = g_cap.load(std::memory_order_relaxed);
++    if (cap > 0 && last && now - last < static_cast<std::int64_t>(1e9 / cap) - 8000000) return true;
++    g_last_ns.store(now, std::memory_order_relaxed);
++    ++g_count;
++    if (!g_window_ns) g_window_ns = now;
++    if (now - g_window_ns >= 500000000) {
++        g_fps.store(static_cast<float>(g_count * 1e9 / static_cast<double>(now - g_window_ns)), std::memory_order_relaxed);
++        g_count = 0;
++        g_window_ns = now;
++    }
++    return false;
++}
++}  // namespace shown
++
+ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
+     queue::role() = queue::Role::Render;
+     queue::Header h;
+@@ -1430,7 +1547,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              DisplayRegs regs;
              std::memcpy(&regs, payload, sizeof regs);
              g_present_frame = h.arg0;
 -            on_present(regs);
-+            if (!frameskip::hide(regs)) on_present(regs);  // un'immagine saltata conta come presentata, ma lo schermo non cambia
++            if (!frameskip::hide(regs) && !shown::over_cap()) on_present(regs);  // un'immagine saltata conta come presentata, ma lo schermo non cambia
              presented = true;
              break;
          }
+@@ -1654,3 +1771,15 @@ void state(ps2::state::Stream &s) {
+ }
+ 
+ }
++
++// Per il menu di debug di Android (GT4RecompAndroid, android_touch.cpp): le immagini mostrate al secondo (0 se da un secondo non se
++// ne mostra nessuna, es. in pausa) e il tetto (0 = nessuno).
++extern "C" float ps2_shown_fps() {
++    const std::int64_t last = ps2::gs::shown::g_last_ns.load(std::memory_order_relaxed);
++    if (!last || ps2::gs::shown::now_ns() - last > 1000000000) return 0.0f;
++    return ps2::gs::shown::g_fps.load(std::memory_order_relaxed);
++}
++
++extern "C" void ps2_set_fps_cap(int cap) {
++    ps2::gs::shown::g_cap.store(cap > 0 ? cap : 0, std::memory_order_relaxed);
++}

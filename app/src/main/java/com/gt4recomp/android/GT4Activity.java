@@ -1,6 +1,5 @@
 package com.gt4recomp.android;
 
-import android.app.AlertDialog;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -30,7 +29,7 @@ import java.util.Locale;
  * Il salvataggio e il caricamento rapido sono quelli del runtime (F5 e F8 sul PC, window.cpp): arrivano al gioco come tasti
  * della tastiera, attraverso SDL. Il menu di debug è una finestra di Android.
  */
-public class GT4Activity extends SDLActivity implements TouchOverlay.Actions {
+public class GT4Activity extends SDLActivity implements TouchOverlay.Actions, DebugMenu.Host {
     private static final String TAG = "GT4";
     // l'immagine scelta con il selettore di Android resta aperta finché il gioco gira: il codice nativo la legge
     // da /proc/self/fd/<n>
@@ -96,7 +95,11 @@ public class GT4Activity extends SDLActivity implements TouchOverlay.Actions {
     protected void onResume() {
         super.onResume();
         immersive();
-        if (mOverlay != null) mOverlay.start();
+        if (mOverlay != null) {
+            mOverlay.start();
+            mOverlay.setFpsShown(fpsShown());
+        }
+        applyFpsCap();
     }
 
     @Override
@@ -144,69 +147,146 @@ public class GT4Activity extends SDLActivity implements TouchOverlay.Actions {
         }
     }
 
+    @Override
+    public void quickLoad() {
+        if (newestQuickState() == null) {
+            Toast.makeText(this, "Nessuno stato salvato", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pressKey(KeyEvent.KEYCODE_F8);
+    }
+
+    // --- impostazioni del menu di debug: FPS e limite nelle preferenze dell'app, frame skip e filtro in env.txt (letti all'avvio
+    // del runtime, android_main.cpp); il limite e il filtro cambiano anche subito, attraverso il codice nativo (TouchOverlay)
+
+    private android.content.SharedPreferences prefs() {
+        return getSharedPreferences("debug", MODE_PRIVATE);
+    }
+
     /** gt4/env.txt: le variabili d'ambiente lette all'avvio (android_main.cpp). */
     private File envFile() throws Exception {
         return new File(Game.gameDir(this), "env.txt");
     }
 
-    /** Il frame skip è acceso salvo PS2_FRAMESKIP=0 in env.txt (android_main.cpp lo accende come predefinito). */
-    private boolean frameSkipOn() {
+    private String envValue(String name) {
         try {
             File f = envFile();
-            if (!f.exists()) return true;
+            if (!f.exists()) return null;
             for (String line : Files.readAllLines(f.toPath(), StandardCharsets.UTF_8))
-                if (line.trim().startsWith("PS2_FRAMESKIP=")) return !line.trim().equals("PS2_FRAMESKIP=0");
+                if (line.trim().startsWith(name + "=")) return line.trim().substring(name.length() + 1);
         } catch (Exception ignored) {
         }
-        return true;
+        return null;
     }
 
-    private void setFrameSkip(boolean on) {
+    /** Riscrive env.txt con name=value al posto della riga che c'era (le altre righe restano). */
+    private boolean setEnvValue(String name, String value) {
         try {
             File f = envFile();
             List<String> lines = new ArrayList<>();
             if (f.exists())
                 for (String line : Files.readAllLines(f.toPath(), StandardCharsets.UTF_8))
-                    if (!line.trim().startsWith("PS2_FRAMESKIP=")) lines.add(line);
-            lines.add("PS2_FRAMESKIP=" + (on ? "1" : "0"));
+                    if (!line.trim().startsWith(name + "=")) lines.add(line);
+            lines.add(name + "=" + value);
             Files.write(f.toPath(), lines, StandardCharsets.UTF_8);
-            Toast.makeText(this, "Frame skip " + (on ? "acceso" : "spento") + ": vale dal prossimo avvio del gioco", Toast.LENGTH_LONG).show();
+            return true;
         } catch (Exception e) {
             Log.e(TAG, "env.txt", e);
             Toast.makeText(this, "Non riesco a scrivere env.txt", Toast.LENGTH_SHORT).show();
+            return false;
         }
     }
 
     @Override
+    public boolean hasSavedState() {
+        return newestQuickState() != null;
+    }
+
+    @Override
+    public boolean fpsShown() {
+        return prefs().getBoolean("show_fps", false);
+    }
+
+    @Override
+    public void setFpsShown(boolean show) {
+        prefs().edit().putBoolean("show_fps", show).apply();
+        if (mOverlay != null) mOverlay.setFpsShown(show);
+    }
+
+    @Override
+    public int fpsCap() {
+        return prefs().getInt("fps_cap", 0);
+    }
+
+    @Override
+    public void setFpsCap(int cap) {
+        prefs().edit().putInt("fps_cap", cap).apply();
+        applyFpsCap();
+    }
+
+    private void applyFpsCap() {
+        try {
+            TouchOverlay.nativeSetFpsCap(fpsCap());
+        } catch (UnsatisfiedLinkError notLoaded) {
+            // il gioco non è partito: il limite si applica a onResume
+        }
+    }
+
+    @Override
+    public int look() {
+        String word = envValue("PS2_LOOK");
+        if (word == null) return 0;  // android_main.cpp: crisp se env.txt non dice altro
+        for (int i = 0; i < DebugMenu.LOOK_WORDS.length; ++i)
+            if (DebugMenu.LOOK_WORDS[i].equals(word)) return i;
+        return 0;
+    }
+
+    @Override
+    public void setLook(int look) {
+        if (!setEnvValue("PS2_LOOK", DebugMenu.LOOK_WORDS[look])) return;
+        try {
+            TouchOverlay.nativeSetLook(look);
+        } catch (UnsatisfiedLinkError notLoaded) {
+            // vale dal prossimo avvio (env.txt)
+        }
+    }
+
+    /** Il frame skip è acceso salvo PS2_FRAMESKIP=0 in env.txt (android_main.cpp lo accende come predefinito). */
+    @Override
+    public boolean frameSkip() {
+        return !"0".equals(envValue("PS2_FRAMESKIP"));
+    }
+
+    @Override
+    public void setFrameSkip(boolean on) {
+        if (setEnvValue("PS2_FRAMESKIP", on ? "1" : "0"))
+            Toast.makeText(this, "Frame skip " + (on ? "acceso" : "spento") + " dal prossimo avvio dell'app", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void hideControls() {
+        if (mOverlay != null) mOverlay.setHidden(true);
+        Toast.makeText(this, "Comandi nascosti: tasto Indietro per farli ricomparire", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void exitGame() {
+        finish();
+    }
+
+    @Override
     public void openDebugMenu() {
-        final boolean skip = frameSkipOn();
-        final boolean hidden = mOverlay != null && mOverlay.hidden();
-        File newest = newestQuickState();
-        final String[] items = {
-            "Salva lo stato (salvataggio rapido)",
-            newest != null ? "Carica l'ultimo stato salvato" : "Carica l'ultimo stato salvato (nessuno finora)",
-            "Filtro dell'immagine: il prossimo",
-            skip ? "Frame skip: acceso → spegnilo (dal prossimo avvio)" : "Frame skip: spento → accendilo (dal prossimo avvio)",
-            hidden ? "Mostra i comandi a schermo" : "Nascondi i comandi a schermo (resta DEBUG)",
-            "Esci dal gioco",
-        };
-        new AlertDialog.Builder(this)
-            .setTitle("Debug")
-            .setItems(items, (dialog, which) -> {
-                switch (which) {
-                case 0: quickSave(); break;
-                case 1:
-                    if (newestQuickState() == null) Toast.makeText(this, "Nessuno stato salvato", Toast.LENGTH_SHORT).show();
-                    else pressKey(KeyEvent.KEYCODE_F8);
-                    break;
-                case 2: pressKey(KeyEvent.KEYCODE_F2); break;
-                case 3: setFrameSkip(!skip); break;
-                case 4: if (mOverlay != null) mOverlay.setHidden(!hidden); break;
-                case 5: finish(); break;
-                }
-            })
-            .setNegativeButton("Chiudi", null)
-            .show();
+        new DebugMenu(this, this).show();
+    }
+
+    /** Con i comandi nascosti, una pressione di Indietro li fa ricomparire (e non arriva al gioco). */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && mOverlay != null && mOverlay.hidden()) {
+            if (event.getAction() == KeyEvent.ACTION_UP) mOverlay.setHidden(false);
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
     }
 
     @Override

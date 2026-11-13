@@ -24,7 +24,8 @@ import java.util.ArrayList;
  * levetta sinistra, tranne mentre si tocca l'analogico, che ha la precedenza.
  *
  * Accanto a SELECT c'è SALVA (salvataggio rapido dello stato, come F5 sul PC) e accanto a START c'è DEBUG (il menu di debug di
- * GT4Activity). Dal menu i comandi si possono nascondere: resta solo DEBUG, per rimetterli.
+ * GT4Activity). Dal menu i comandi si possono nascondere tutti, DEBUG compreso: tornano con il tasto Indietro (GT4Activity).
+ * In alto a sinistra, se acceso dal menu, l'indicatore degli FPS (immagini mostrate al secondo, dal runtime).
  *
  * Lo stato va al codice nativo con nativeSetPad (android_touch.cpp), letto a ogni fotogramma.
  */
@@ -38,6 +39,9 @@ public class TouchOverlay extends View implements SensorEventListener {
     static final float STICK_DEAD_ZONE = 0.08f;
 
     private static native void nativeSetPad(int buttons, boolean steerOn, float steer, boolean stickOn, float stickX, float stickY);
+    static native float nativeShownFps();
+    static native void nativeSetFpsCap(int cap);
+    static native void nativeSetLook(int look);
 
     /** Le azioni dei pulsanti che non sono tasti del controller. */
     interface Actions {
@@ -67,7 +71,24 @@ public class TouchOverlay extends View implements SensorEventListener {
 
     private final ArrayList<Control> mControls = new ArrayList<>();
     private final Control mGyroButton, mDebugButton;
-    private boolean mHidden;  // comandi nascosti dal menu di debug: resta solo DEBUG
+    private boolean mHidden;  // comandi nascosti dal menu di debug (anche DEBUG): tornano con Indietro
+    private boolean mShowFps;
+    private float mFps;
+    private final Paint mFpsText = new Paint(Paint.ANTI_ALIAS_FLAG), mFpsBack = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF mFpsBox = new RectF();
+    private final Runnable mFpsTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!mShowFps) return;
+            try {
+                mFps = nativeShownFps();
+            } catch (UnsatisfiedLinkError notLoaded) {
+                mFps = 0;
+            }
+            invalidate();
+            postDelayed(this, 500);
+        }
+    };
     private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG), mLine = new Paint(Paint.ANTI_ALIAS_FLAG), mText = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final SensorManager mSensors;
     private final Sensor mGravity;
@@ -100,6 +121,9 @@ public class TouchOverlay extends View implements SensorEventListener {
         mControls.add(new Control("FRENO □", SQUARE, false));
         mControls.add(new Control("GAS ✕", CROSS, false));
 
+        mFpsText.setColor(0xFFFFFFFF);
+        mFpsText.setFakeBoldText(true);
+        mFpsBack.setColor(0x99000000);
         mFill.setStyle(Paint.Style.FILL);
         mLine.setStyle(Paint.Style.STROKE);
         mText.setTextAlign(Paint.Align.CENTER);
@@ -115,6 +139,17 @@ public class TouchOverlay extends View implements SensorEventListener {
 
     boolean hidden() {
         return mHidden;
+    }
+
+    boolean fpsShown() {
+        return mShowFps;
+    }
+
+    void setFpsShown(boolean show) {
+        mShowFps = show;
+        removeCallbacks(mFpsTick);
+        if (show) post(mFpsTick);
+        invalidate();
     }
 
     void setHidden(boolean hidden) {
@@ -147,6 +182,7 @@ public class TouchOverlay extends View implements SensorEventListener {
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         float u = h / 100f;  // un centesimo dell'altezza: i comandi hanno la stessa misura su ogni schermo
         mText.setTextSize(5f * u);
+        mFpsText.setTextSize(4.2f * u);
         mLine.setStrokeWidth(Math.max(2f, 0.5f * u));
         set("L2", 2 * u, 3 * u, 20 * u, 13 * u);
         set("L1", 22 * u, 3 * u, 40 * u, 13 * u);
@@ -181,8 +217,15 @@ public class TouchOverlay extends View implements SensorEventListener {
 
     @Override
     protected void onDraw(Canvas canvas) {
+        if (mShowFps) {  // in alto a sinistra, sotto L2
+            String t = mFps > 0 ? String.format(java.util.Locale.ROOT, "%.0f FPS", mFps) : "— FPS";
+            float pad = mFpsText.getTextSize() * 0.35f, x = getHeight() * 0.02f, y = getHeight() * 0.16f;
+            mFpsBox.set(x, y, x + mFpsText.measureText(t) + 2 * pad, y + mFpsText.getTextSize() + 2 * pad);
+            canvas.drawRoundRect(mFpsBox, pad, pad, mFpsBack);
+            canvas.drawText(t, x + pad, y + pad - mFpsText.ascent() * 0.92f, mFpsText);
+        }
         for (Control c : mControls) {
-            if (mHidden && c != mDebugButton) continue;
+            if (mHidden) continue;
             boolean lit = c.down || (c.gyro && mGyroOn && !mHidden);
             mFill.setColor(lit ? 0x70FFFFFF : 0x28FFFFFF);
             mLine.setColor(0x90FFFFFF);
@@ -238,7 +281,7 @@ public class TouchOverlay extends View implements SensorEventListener {
         for (Control c : mControls) {
             boolean was = c.down;
             c.down = false;
-            if (!cancel && (!mHidden || c == mDebugButton))
+            if (!cancel && !mHidden)
                 for (int i = 0; i < e.getPointerCount(); ++i) {
                     if (i == lifted || e.getPointerId(i) == mStickPointer) continue;
                     if (hit(c, e.getX(i), e.getY(i))) c.down = true;
