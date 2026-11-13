@@ -41,7 +41,7 @@ public class TouchOverlay extends View implements SensorEventListener {
 
     static final float DEAD_ZONE_DEG = 2f, FULL_LOCK_DEG = 30f;
     static final float STICK_DEAD_ZONE = 0.08f;
-    static final float BIG_SYMBOL = 0.55f;  // il simbolo dei pedali (□ freno, ✕ gas): questa parte del lato corto del pedale
+    static final float BIG_SYMBOL = 0.35f;  // il simbolo dei pedali (□ freno, ✕ gas): questa parte del lato corto del pedale
 
     private static native void nativeSetPad(int buttons, boolean steerOn, float steer, boolean stickOn, float stickX, float stickY);
     static native float nativeShownFps();
