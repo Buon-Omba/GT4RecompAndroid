@@ -286,7 +286,7 @@ index a7a62ad..dc09227 100644
      std::uint64_t window;
      void *surface;
 diff --git a/runtime/src/gs/gpu/gs.wgsl b/runtime/src/gs/gpu/gs.wgsl
-index 78254f0..ba97ba4 100644
+index 78254f0..3a840f7 100644
 --- a/runtime/src/gs/gpu/gs.wgsl
 +++ b/runtime/src/gs/gpu/gs.wgsl
 @@ -10,6 +10,13 @@ struct Params {
@@ -356,15 +356,24 @@ index 78254f0..ba97ba4 100644
  }
  
  fn fetch_sub(s: Setup, xs: i32, ys: i32) -> u32 {
-@@ -795,7 +815,7 @@ fn tap32(s: Setup, page: u32, n: u32, k: u32) -> u32 {
+@@ -795,9 +815,15 @@ fn tap32(s: Setup, page: u32, n: u32, k: u32) -> u32 {
      if (word >= snapshot_lo && word < snapshot_hi) {
          raw = scratch[(word - snapshot_lo) * SCALE * SCALE + k];
      } else {
 -        raw = atomicLoad(&vram[word * SCALE * SCALE + k]);
 +        raw = vram_plain[word * SCALE * SCALE + k];
++    }
++    // only 32- and 24-bit colour come here (sample): the two cases of convert, without its whole switch at each of the four taps
++    let v = raw & s.tf.mask;
++    if (s.tpsm == 0x00u) {
++        return v;
      }
-     return convert(s, raw & s.tf.mask);
+-    return convert(s, raw & s.tf.mask);
++    let a = select(s.ta0, 0u, has(s, F_AEM) && (v & 0xFFFFFFu) == 0u);
++    return (v & 0xFFFFFFu) | (a << 24u);
  }
+ 
+ // The 2D art of a game (text, icons, menus) is mostly sprites that map one texel to one pixel at the PS2's resolution. Upscaled,
 diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
 index d24a3b7..3ded702 100644
 --- a/runtime/src/gs/gpu/hwdraw.cpp
