@@ -24,7 +24,8 @@ import android.widget.TextView;
  * sistema (Android 12+, presi dallo sfondo del telefono), schema scuro, superficie con angoli da 28dp, righe con l'effetto al tocco,
  * interruttori e un pulsante segmentato. Nessuna libreria: solo le classi di Android.
  *
- * A sinistra le azioni (salva, carica, nascondi i comandi, esci), a destra le impostazioni (FPS, limite, filtro, frame skip).
+ * A sinistra le azioni (salva, carica, nascondi i comandi, esci), a destra le impostazioni (FPS, limite, filtro, frame skip,
+ * interfaccia verticale). Con il telefono in verticale le due colonne stanno una sotto l'altra.
  */
 final class DebugMenu {
     /** Quello che il menu chiede al gioco (GT4Activity). */
@@ -50,6 +51,10 @@ final class DebugMenu {
         boolean frameSkip();
 
         void setFrameSkip(boolean on);
+
+        boolean portrait();
+
+        void setPortrait(boolean portrait);  // ruota subito; in verticale il giroscopio è spento
 
         void hideControls();
 
@@ -144,30 +149,46 @@ final class DebugMenu {
         M3Switch skip = toggle(mHost.frameSkip());
         right.addView(row("Frame Skip (al riavvio dell'app)", null, skip, v -> skip.toggle()));
         skip.setListener(mHost::setFrameSkip);
+        M3Switch vertical = toggle(mHost.portrait());
+        right.addView(row("Interfaccia verticale", "Il giroscopio si spegne", vertical, v -> vertical.toggle()));
+        vertical.setListener(on -> {
+            dialog.dismiss();  // la finestra va rifatta per la nuova forma dello schermo
+            mHost.setPortrait(on);
+        });
 
-        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        columns.addView(left, half);
+        android.util.DisplayMetrics m = mActivity.getResources().getDisplayMetrics();
+        boolean tall = m.heightPixels > m.widthPixels;
         View gap = new View(mActivity);
         gap.setBackgroundColor(mOutlineVariant);
-        LinearLayout.LayoutParams gapLp = new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT);
-        gapLp.setMargins(dp(8), dp(4), dp(8), dp(4));
-        columns.addView(gap, gapLp);
-        columns.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
+        if (tall) {  // in verticale: azioni sopra, impostazioni sotto
+            columns.setOrientation(LinearLayout.VERTICAL);
+            columns.addView(left, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams gapLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+            gapLp.setMargins(dp(16), dp(8), dp(16), dp(8));
+            columns.addView(gap, gapLp);
+            columns.addView(right, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            columns.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams gapLp = new LinearLayout.LayoutParams(dp(1), ViewGroup.LayoutParams.MATCH_PARENT);
+            gapLp.setMargins(dp(8), dp(4), dp(8), dp(4));
+            columns.addView(gap, gapLp);
+            columns.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f));
+        }
         card.addView(columns);
 
         card.addView(actions(textButton("Chiudi", v -> dialog.dismiss())));
         showIn(dialog, card, 720);
     }
 
-    /** Limite FPS: pulsante segmentato 30 / 60 / Illimitato. */
+    /** Limite FPS: pulsante segmentato 25 / 50 / Illimitato (GT4 PAL va a 50 Hz: 25 è un'immagine sì e una no). */
     private View capRow() {
         LinearLayout box = new LinearLayout(mActivity);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(16), dp(10), dp(16), dp(10));
         box.addView(label("Limite FPS", 16, mOnSurface, false));
 
-        final int[] caps = {30, 60, 0};
-        final String[] names = {"30", "60", "Illimitato"};
+        final int[] caps = {25, 50, 0};
+        final String[] names = {"25", "50", "Illimitato"};
         LinearLayout seg = new LinearLayout(mActivity);
         seg.setOrientation(LinearLayout.HORIZONTAL);
         final TextView[] buttons = new TextView[caps.length];

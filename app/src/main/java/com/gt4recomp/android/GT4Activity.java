@@ -45,6 +45,7 @@ public class GT4Activity extends SDLActivity implements TouchOverlay.Actions, De
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         getWindow().setAttributes(lp);
         immersive();
+        applyOrientation();
         smallerSurface();
         if (mLayout != null) {
             mOverlay = new TouchOverlay(this, this);
@@ -215,7 +216,8 @@ public class GT4Activity extends SDLActivity implements TouchOverlay.Actions, De
 
     @Override
     public int fpsCap() {
-        return prefs().getInt("fps_cap", 0);
+        int cap = prefs().getInt("fps_cap", 0);
+        return cap == 25 || cap == 50 ? cap : 0;  // 25, 50 o illimitato (un vecchio 30 o 60 vale illimitato)
     }
 
     @Override
@@ -261,6 +263,29 @@ public class GT4Activity extends SDLActivity implements TouchOverlay.Actions, De
     public void setFrameSkip(boolean on) {
         if (setEnvValue("PS2_FRAMESKIP", on ? "1" : "0"))
             Toast.makeText(this, "Frame skip " + (on ? "acceso" : "spento") + " dal prossimo avvio dell'app", Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public boolean portrait() {
+        return prefs().getBoolean("portrait", false);
+    }
+
+    @Override
+    public void setPortrait(boolean portrait) {
+        prefs().edit().putBoolean("portrait", portrait).apply();
+        applyOrientation();
+        if (portrait) Toast.makeText(this, "Interfaccia verticale: il giroscopio è spento", Toast.LENGTH_SHORT).show();
+    }
+
+    private void applyOrientation() {
+        setRequestedOrientation(portrait() ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                           : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+
+    /** SDL impone l'orizzontale quando crea la finestra (SDL_HINT_ORIENTATIONS, android_main.cpp): la scelta del menu vince. */
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        applyOrientation();
     }
 
     @Override

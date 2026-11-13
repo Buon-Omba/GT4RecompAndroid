@@ -27,6 +27,10 @@ import java.util.ArrayList;
  * GT4Activity). Dal menu i comandi si possono nascondere tutti, DEBUG compreso: tornano con il tasto Indietro (GT4Activity).
  * In alto a sinistra, se acceso dal menu, l'indicatore degli FPS (immagini mostrate al secondo, dal runtime).
  *
+ * In verticale (scelta del menu di debug) l'immagine del gioco sta al centro, a tutta larghezza: sopra i dorsali e la riga
+ * SALVA/SELECT/START/DEBUG, sotto l'analogico, i pedali, triangolo e cerchio. Niente GIRO: in verticale lo sterzo col giroscopio
+ * è spento.
+ *
  * Lo stato va al codice nativo con nativeSetPad (android_touch.cpp), letto a ogni fotogramma.
  */
 public class TouchOverlay extends View implements SensorEventListener {
@@ -73,6 +77,8 @@ public class TouchOverlay extends View implements SensorEventListener {
     private final Control mGyroButton, mDebugButton;
     private boolean mHidden;  // comandi nascosti dal menu di debug (anche DEBUG): tornano con Indietro
     private boolean mShowFps;
+    private boolean mPortrait;  // schermo più alto che largo: disposizione verticale, giroscopio spento
+    private float mFpsX, mFpsY;
     private float mFps;
     private final Paint mFpsText = new Paint(Paint.ANTI_ALIAS_FLAG), mFpsBack = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF mFpsBox = new RectF();
@@ -180,7 +186,15 @@ public class TouchOverlay extends View implements SensorEventListener {
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        mPortrait = h > w;
+        if (mPortrait) {
+            layoutPortrait(w, h);
+            send();
+            return;
+        }
         float u = h / 100f;  // un centesimo dell'altezza: i comandi hanno la stessa misura su ogni schermo
+        mFpsX = 2 * u;
+        mFpsY = 16 * u;
         mText.setTextSize(5f * u);
         mFpsText.setTextSize(4.2f * u);
         mLine.setStrokeWidth(Math.max(2f, 0.5f * u));
@@ -208,6 +222,41 @@ public class TouchOverlay extends View implements SensorEventListener {
         mStickCy = 43 * u;
     }
 
+    /** In verticale: u è un centesimo della larghezza; l'immagine 16:9 occupa 56,25u al centro dell'altezza. */
+    private void layoutPortrait(int w, int h) {
+        float u = w / 100f, H = h / u;
+        float imageTop = (H - 56.25f) / 2f, imageBottom = imageTop + 56.25f;
+        mText.setTextSize(4.4f * u);
+        mFpsText.setTextSize(4f * u);
+        mLine.setStrokeWidth(Math.max(2f, 0.5f * u));
+        // sopra l'immagine: dorsali, poi la riga dei pulsanti di sistema
+        float top = Math.max(4f, imageTop - 30f);
+        set("L2", 2 * u, top * u, 20 * u, (top + 10) * u);
+        set("L1", 22 * u, top * u, 40 * u, (top + 10) * u);
+        set("R1", w - 40 * u, top * u, w - 22 * u, (top + 10) * u);
+        set("R2", w - 20 * u, top * u, w - 2 * u, (top + 10) * u);
+        float row = top + 14, bw = 21f, gap = 3f, x0 = (100f - 4 * bw - 3 * gap) / 2f;
+        String[] names = {"SALVA", "SELECT", "START", "DEBUG"};
+        for (int i = 0; i < names.length; ++i) {
+            float l = x0 + i * (bw + gap);
+            set(names[i], l * u, row * u, (l + bw) * u, (row + 9) * u);
+        }
+        set("GIRO", -1, -1, -1, -1);  // non c'è
+        mFpsX = 2 * u;
+        mFpsY = (imageTop - 7f) * u;
+        // sotto l'immagine: pedali in fondo, triangolo e cerchio sopra il GAS, analogico sopra il FRENO
+        float pb = H - 4f, pt = pb - 29f;
+        float pl = 3 * u, pr = 36 * u;
+        set("FRENO □", pl, pt * u, pr, pb * u);
+        set("GAS ✕", w - pr, pt * u, w - pl, pb * u);
+        float gl = w - pr, gr = w - pl, half = (gr - gl) / 2f, bh = 14.5f * u, g = 2 * u;
+        set("△", gl, pt * u - g - bh, gl + half - g / 2f, pt * u - g);
+        set("○", gl + half + g / 2f, pt * u - g - bh, gr, pt * u - g);
+        mStickR = 15 * u;
+        mStickCx = (pl + pr) / 2f;
+        mStickCy = Math.max(imageBottom + 17f, pt - 19f) * u;
+    }
+
     private void set(String label, float l, float t, float r, float b) {
         for (Control c : mControls)
             if (c.label.equals(label)) c.box.set(l, t, r, b);
@@ -219,13 +268,13 @@ public class TouchOverlay extends View implements SensorEventListener {
     protected void onDraw(Canvas canvas) {
         if (mShowFps) {  // in alto a sinistra, sotto L2
             String t = mFps > 0 ? String.format(java.util.Locale.ROOT, "%.0f FPS", mFps) : "— FPS";
-            float pad = mFpsText.getTextSize() * 0.35f, x = getHeight() * 0.02f, y = getHeight() * 0.16f;
+            float pad = mFpsText.getTextSize() * 0.35f, x = mFpsX, y = mFpsY;
             mFpsBox.set(x, y, x + mFpsText.measureText(t) + 2 * pad, y + mFpsText.getTextSize() + 2 * pad);
             canvas.drawRoundRect(mFpsBox, pad, pad, mFpsBack);
             canvas.drawText(t, x + pad, y + pad - mFpsText.ascent() * 0.92f, mFpsText);
         }
         for (Control c : mControls) {
-            if (mHidden) continue;
+            if (mHidden || (mPortrait && c.gyro)) continue;
             boolean lit = c.down || (c.gyro && mGyroOn && !mHidden);
             mFill.setColor(lit ? 0x70FFFFFF : 0x28FFFFFF);
             mLine.setColor(0x90FFFFFF);
@@ -244,7 +293,7 @@ public class TouchOverlay extends View implements SensorEventListener {
         mFill.setColor(mStickPointer >= 0 ? 0x90FFFFFF : 0x50FFFFFF);
         canvas.drawCircle(mStickCx + mStickX * mStickR, mStickCy + mStickY * mStickR, mStickR * 0.42f, mFill);
         // indicatore dello sterzo sotto GIRO
-        if (mGyroOn) {
+        if (mGyroOn && !mPortrait) {
             RectF g = mGyroButton.box;
             float y = g.bottom + g.height() * 0.35f, half = g.width() * 1.2f;
             mLine.setColor(0x90FFFFFF);
@@ -281,7 +330,7 @@ public class TouchOverlay extends View implements SensorEventListener {
         for (Control c : mControls) {
             boolean was = c.down;
             c.down = false;
-            if (!cancel && !mHidden)
+            if (!cancel && !mHidden && !(mPortrait && c.gyro))
                 for (int i = 0; i < e.getPointerCount(); ++i) {
                     if (i == lifted || e.getPointerId(i) == mStickPointer) continue;
                     if (hit(c, e.getX(i), e.getY(i))) c.down = true;
@@ -373,7 +422,8 @@ public class TouchOverlay extends View implements SensorEventListener {
     private void send() {
         if (!mNativeReady) return;
         try {
-            nativeSetPad(mButtons, mGyroOn && !mHidden, mGyroOn && !mHidden ? mSteer : 0f, mStickPointer >= 0, mStickX, mStickY);
+            boolean steer = mGyroOn && !mHidden && !mPortrait;  // in verticale lo sterzo col giroscopio è spento
+            nativeSetPad(mButtons, steer, steer ? mSteer : 0f, mStickPointer >= 0, mStickX, mStickY);
         } catch (UnsatisfiedLinkError notLoaded) {
             mNativeReady = false;  // libmain.so non caricata: SDL mostra già l'errore
         }
