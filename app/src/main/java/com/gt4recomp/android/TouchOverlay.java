@@ -27,9 +27,9 @@ import java.util.ArrayList;
  * GT4Activity). Dal menu i comandi si possono nascondere tutti, DEBUG compreso: tornano con il tasto Indietro (GT4Activity).
  * In alto a sinistra, se acceso dal menu, l'indicatore degli FPS (immagini mostrate al secondo, dal runtime).
  *
- * In verticale (scelta del menu di debug) l'immagine del gioco sta al centro, a tutta larghezza: sopra i dorsali e la riga
- * SALVA/SELECT/START/DEBUG, sotto l'analogico, i pedali, triangolo e cerchio. Niente GIRO: in verticale lo sterzo col giroscopio
- * è spento.
+ * In verticale (scelta del menu di debug) l'immagine del gioco sta in cima, sotto la fotocamera, a tutta larghezza: sotto
+ * l'immagine i dorsali e la riga SALVA/SELECT/START/DEBUG; in fondo a destra GAS, sopra FRENO, sopra triangolo e cerchio; a
+ * sinistra l'analogico. Niente GIRO: in verticale lo sterzo col giroscopio è spento.
  *
  * Lo stato va al codice nativo con nativeSetPad (android_touch.cpp), letto a ogni fotogramma.
  */
@@ -222,15 +222,39 @@ public class TouchOverlay extends View implements SensorEventListener {
         mStickCy = 43 * u;
     }
 
-    /** In verticale: u è un centesimo della larghezza; l'immagine 16:9 occupa 56,25u al centro dell'altezza. */
+    /**
+     * In verticale l'immagine del gioco è una striscia 16:9 in cima allo schermo, subito sotto la fotocamera nel display (GT4Activity
+     * riduce la superficie del gioco a questa striscia): qui il suo bordo alto, in pixel. La fotocamera è la "display cutout" di
+     * Android; senza, un piccolo margine.
+     */
+    static int portraitImageTop(View v) {
+        float dp = v.getResources().getDisplayMetrics().density;
+        int top = 0;
+        android.view.WindowInsets insets = v.getRootWindowInsets();
+        if (insets != null && insets.getDisplayCutout() != null) top = insets.getDisplayCutout().getSafeInsetTop();
+        return top + Math.round(4 * dp);
+    }
+
+    /** Altezza della striscia dell'immagine in verticale: tutta la larghezza, 16:9 (il gioco gira in widescreen). */
+    static int portraitImageHeight(int width) {
+        return Math.round(width * 9f / 16f);
+    }
+
+    /**
+     * In verticale (u = un centesimo della larghezza): l'immagine in alto; subito sotto i dorsali e la riga SALVA/SELECT/START/DEBUG;
+     * in fondo a destra, dal basso, GAS, FRENO, poi triangolo e cerchio; a sinistra l'analogico, con il centro all'altezza dello
+     * spazio fra FRENO e GAS.
+     */
     private void layoutPortrait(int w, int h) {
         float u = w / 100f, H = h / u;
-        float imageTop = (H - 56.25f) / 2f, imageBottom = imageTop + 56.25f;
+        float imageTop = portraitImageTop(this) / u, imageBottom = imageTop + portraitImageHeight(w) / u;
         mText.setTextSize(4.4f * u);
         mFpsText.setTextSize(4f * u);
         mLine.setStrokeWidth(Math.max(2f, 0.5f * u));
-        // sopra l'immagine: dorsali, poi la riga dei pulsanti di sistema
-        float top = Math.max(4f, imageTop - 30f);
+        mFpsX = 2 * u;
+        mFpsY = (imageTop + 2f) * u;  // sopra l'immagine, nel suo angolo in alto a sinistra
+        // sotto l'immagine: dorsali, poi i pulsanti di sistema
+        float top = imageBottom + 4f;
         set("L2", 2 * u, top * u, 20 * u, (top + 10) * u);
         set("L1", 22 * u, top * u, 40 * u, (top + 10) * u);
         set("R1", w - 40 * u, top * u, w - 22 * u, (top + 10) * u);
@@ -242,19 +266,19 @@ public class TouchOverlay extends View implements SensorEventListener {
             set(names[i], l * u, row * u, (l + bw) * u, (row + 9) * u);
         }
         set("GIRO", -1, -1, -1, -1);  // non c'è
-        mFpsX = 2 * u;
-        mFpsY = (imageTop - 7f) * u;
-        // sotto l'immagine: pedali in fondo, triangolo e cerchio sopra il GAS, analogico sopra il FRENO
-        float pb = H - 4f, pt = pb - 29f;
-        float pl = 3 * u, pr = 36 * u;
-        set("FRENO □", pl, pt * u, pr, pb * u);
-        set("GAS ✕", w - pr, pt * u, w - pl, pb * u);
-        float gl = w - pr, gr = w - pl, half = (gr - gl) / 2f, bh = 14.5f * u, g = 2 * u;
-        set("△", gl, pt * u - g - bh, gl + half - g / 2f, pt * u - g);
-        set("○", gl + half + g / 2f, pt * u - g - bh, gr, pt * u - g);
-        mStickR = 15 * u;
-        mStickCx = (pl + pr) / 2f;
-        mStickCy = Math.max(imageBottom + 17f, pt - 19f) * u;
+        // colonna di destra, dal basso: GAS, FRENO, triangolo e cerchio
+        float pedal = 27f, space = 3f, left = 100f - 3f - 36f, right = 100f - 3f;
+        float gasBottom = H - 4f, gasTop = gasBottom - pedal;
+        float brakeBottom = gasTop - space, brakeTop = brakeBottom - pedal;
+        set("GAS ✕", left * u, gasTop * u, right * u, gasBottom * u);
+        set("FRENO □", left * u, brakeTop * u, right * u, brakeBottom * u);
+        float half = (right - left) / 2f, g = 2f, bh = 14f;
+        set("△", left * u, (brakeTop - space - bh) * u, (left + half - g / 2f) * u, (brakeTop - space) * u);
+        set("○", (left + half + g / 2f) * u, (brakeTop - space - bh) * u, right * u, (brakeTop - space) * u);
+        // analogico a sinistra, centrato sullo spazio fra FRENO e GAS
+        mStickR = 17 * u;
+        mStickCx = (3f + 20f) * u;
+        mStickCy = (gasTop - space / 2f) * u;
     }
 
     private void set(String label, float l, float t, float r, float b) {

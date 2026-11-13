@@ -52,6 +52,9 @@ public class GT4Activity extends SDLActivity implements TouchOverlay.Actions, De
             mLayout.addView(mOverlay, new RelativeLayout.LayoutParams(
                     RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT));
         }
+        // in verticale la superficie del gioco è una striscia 16:9 in cima, sotto la fotocamera; in orizzontale tutto lo schermo.
+        // Il runtime ridisegna alla nuova misura come quando si ruota (SDL manda il cambio di misura della finestra).
+        if (mLayout != null) mLayout.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> placeSurface(r - l, b - t));
     }
 
     /**
@@ -280,6 +283,24 @@ public class GT4Activity extends SDLActivity implements TouchOverlay.Actions, De
     private void applyOrientation() {
         setRequestedOrientation(portrait() ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
                                            : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+
+    private void placeSurface(int width, int height) {
+        if (mSurface == null || width <= 0 || height <= 0) return;
+        RelativeLayout.LayoutParams want;
+        if (height > width) {
+            want = new RelativeLayout.LayoutParams(RelativeLayout.LayoutParams.MATCH_PARENT, TouchOverlay.portraitImageHeight(width));
+            want.topMargin = TouchOverlay.portraitImageTop(mLayout);
+        } else {
+            want = new RelativeLayout.LayoutParams(RelativeLayout.LayoutParams.MATCH_PARENT, RelativeLayout.LayoutParams.MATCH_PARENT);
+        }
+        android.view.ViewGroup.LayoutParams now = mSurface.getLayoutParams();
+        if (now instanceof RelativeLayout.LayoutParams) {
+            RelativeLayout.LayoutParams n = (RelativeLayout.LayoutParams) now;
+            if (n.width == want.width && n.height == want.height && n.topMargin == want.topMargin) return;
+        }
+        final RelativeLayout.LayoutParams set = want;
+        mLayout.post(() -> mSurface.setLayoutParams(set));  // non durante il layout in corso
     }
 
     /** SDL impone l'orizzontale quando crea la finestra (SDL_HINT_ORIENTATIONS, android_main.cpp): la scelta del menu vince. */
