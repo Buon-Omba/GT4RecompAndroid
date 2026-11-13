@@ -10,8 +10,8 @@ $ADB shell am force-stop com.gt4recomp.android
 $ADB logcat -c
 $ADB shell am start -n com.gt4recomp.android/.SetupActivity > /dev/null
 sleep 35
-$ADB logcat -d -s GT4 > /tmp/claude-1000/-home-utente-ClaudeCodeDir-decomp/f7d3a50b-d4b1-4560-b2ac-0d6df7b89a22/scratchpad/bench_$name.log
-python3 - "$name" /tmp/claude-1000/-home-utente-ClaudeCodeDir-decomp/f7d3a50b-d4b1-4560-b2ac-0d6df7b89a22/scratchpad/bench_$name.log <<'PY'
+$ADB logcat -d -s GT4 > ${BENCH_DIR:-/tmp}/bench_$name.log
+python3 - "$name" ${BENCH_DIR:-/tmp}/bench_$name.log <<'PY'
 import re,sys
 name,f=sys.argv[1],sys.argv[2]
 L=open(f,errors='replace').read()

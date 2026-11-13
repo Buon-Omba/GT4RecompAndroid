@@ -209,9 +209,56 @@ index 88e7171..45024c7 100644
      std::uint64_t window = 0;
      void *surface = nullptr;
 diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
-index 1522a2a..1dbba55 100644
+index 1522a2a..3318a8e 100644
 --- a/runtime/src/gs/gpu/gpu.cpp
 +++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -1933,9 +1933,9 @@ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
+ }
+ 
+ WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
+-    WGPUBindGroupEntry e[8] = {};
+-    WGPUBuffer buffers[8] = {g_vram, g_tables, params, data, g_clut, g_scratch, g_cache, g_decoded};
+-    for (int i = 0; i < 8; ++i) {
++    WGPUBindGroupEntry e[9] = {};
++    WGPUBuffer buffers[9] = {g_vram, g_tables, params, data, g_clut, g_scratch, g_cache, g_decoded, g_vram};  // 8: the memory again, read and written without atomics (vram_plain in gs.wgsl)
++    for (int i = 0; i < 9; ++i) {
+         e[i] = WGPU_BIND_GROUP_ENTRY_INIT;
+         e[i].binding = static_cast<std::uint32_t>(i);
+         e[i].buffer = buffers[i];
+@@ -1943,7 +1943,7 @@ WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
+     }
+     WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+     d.layout = g_layout;
+-    d.entryCount = 8;
++    d.entryCount = 9;
+     d.entries = e;
+     return wgpuDeviceCreateBindGroup(g_device, &d);
+ }
+@@ -3369,11 +3369,11 @@ bool init(Mode m) {
+         g_query_read = make_buffer(16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+     }
+ 
+-    WGPUBindGroupLayoutEntry le[8] = {};
+-    const WGPUBufferBindingType types[8] = {WGPUBufferBindingType_Storage, WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Uniform,
++    WGPUBindGroupLayoutEntry le[9] = {};
++    const WGPUBufferBindingType types[9] = {WGPUBufferBindingType_Storage, WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Uniform,
+                                             WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Storage, WGPUBufferBindingType_Storage,
+-                                            WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Storage};
+-    for (int i = 0; i < 8; ++i) {
++                                            WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Storage, WGPUBufferBindingType_Storage};
++    for (int i = 0; i < 9; ++i) {
+         le[i] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+         le[i].binding = static_cast<std::uint32_t>(i);
+         le[i].visibility = WGPUShaderStage_Compute;
+@@ -3382,7 +3382,7 @@ bool init(Mode m) {
+         le[i].buffer.minBindingSize = i == 2 ? kParamStride : 0;
+     }
+     WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+-    ld.entryCount = 8;
++    ld.entryCount = 9;
+     ld.entries = le;
+     g_layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
+     WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
 @@ -4124,6 +4124,12 @@ bool attach_surface(const SurfaceTarget &target) {
      WGPUSurfaceSourceMetalLayer metal = WGPU_SURFACE_SOURCE_METAL_LAYER_INIT;
      metal.layer = target.surface;
@@ -238,6 +285,134 @@ index a7a62ad..dc09227 100644
      void *display;
      std::uint64_t window;
      void *surface;
+diff --git a/runtime/src/gs/gpu/gs.wgsl b/runtime/src/gs/gpu/gs.wgsl
+index 78254f0..ba97ba4 100644
+--- a/runtime/src/gs/gpu/gs.wgsl
++++ b/runtime/src/gs/gpu/gs.wgsl
+@@ -10,6 +10,13 @@ struct Params {
+ @group(0) @binding(5) var<storage, read_write> scratch: array<u32>;
+ @group(0) @binding(6) var<storage, read> cache: array<u32>;
+ @group(0) @binding(7) var<storage, read_write> decoded: array<u32>;
++// The same memory as vram, without atomics (gpu.cpp binds g_vram twice). An atomic load or store skips the chip's caches on some
++// chips (Adreno: the whole frame of Gran Turismo 4 took 39.5 ms with atomics everywhere, 32.5 ms with plain reads and writes), but
++// only a pixel that shares its word with others (16-bit and 24-bit formats) needs one. So: a whole word is read and written here, a
++// part of a word through vram, and a place in memory is always reached the same way within one drawing pass (the two bindings are
++// not declared to alias each other). A 24-bit pixel counts as a whole word: its top byte belongs to no other pixel of the pass, so a
++// plain read-modify-write keeps it. A texel read touches another pixel's word, which nothing else in the pass writes in order.
++@group(0) @binding(8) var<storage, read_write> vram_plain: array<u32>;
+ 
+ override SCALE: u32 = 1u;
+ override TILE: u32 = 16u;
+@@ -213,8 +220,16 @@ fn addr(f: Fmt, x: u32, y: u32) -> Loc {
+     return Loc((a & 0x3FFFFFu) >> 2u, (f.bits >> 11u) + (a & amask) * 8u + (n & nbit) * 4u, f.mask);
+ }
+ 
++fn plain_word(l: Loc) -> bool {
++    return l.mask == 0xFFFFFFFFu || (l.mask == 0xFFFFFFu && l.shift == 0u);
++}
++
+ fn load_at(l: Loc, k: u32) -> u32 {
+-    return (atomicLoad(&vram[l.word * SCALE * SCALE + k]) >> l.shift) & l.mask;
++    let w = l.word * SCALE * SCALE + k;
++    if (plain_word(l)) {
++        return vram_plain[w] & l.mask;
++    }
++    return (atomicLoad(&vram[w]) >> l.shift) & l.mask;
+ }
+ 
+ fn read_sample(psm: u32, bp: u32, bw: u32, x: u32, y: u32, k: u32) -> u32 {
+@@ -234,17 +249,22 @@ fn read_pixel(psm: u32, bp: u32, bw: u32, x: u32, y: u32) -> u32 {
+ fn store_diff(l: Loc, k: u32, old: u32, value: u32) {
+     let flip = (old ^ value) & l.mask;
+     if (flip != 0u) {
+-        atomicXor(&vram[l.word * SCALE * SCALE + k], flip << l.shift);
++        let w = l.word * SCALE * SCALE + k;
++        if (plain_word(l)) {
++            vram_plain[w] = vram_plain[w] ^ flip;
++            return;
++        }
++        atomicXor(&vram[w], flip << l.shift);
+     }
+ }
+ 
+ fn store(l: Loc, k: u32, value: u32) {
+     let w = l.word * SCALE * SCALE + k;
+     if (l.mask == 0xFFFFFFFFu) {
+-        atomicStore(&vram[w], value);
++        vram_plain[w] = value;
+         return;
+     }
+-    store_diff(l, k, (atomicLoad(&vram[w]) >> l.shift) & l.mask, value);
++    store_diff(l, k, load_at(l, k), value);
+ }
+ 
+ fn write_sample(psm: u32, bp: u32, bw: u32, x: u32, y: u32, k: u32, value: u32) {
+@@ -685,7 +705,7 @@ fn load_texel(l: Loc, k: u32) -> u32 {
+     if (l.word >= snapshot_lo && l.word < snapshot_hi) {
+         return (scratch[(l.word - snapshot_lo) * SCALE * SCALE + k] >> l.shift) & l.mask;
+     }
+-    return load_at(l, k);
++    return (vram_plain[l.word * SCALE * SCALE + k] >> l.shift) & l.mask;
+ }
+ 
+ fn fetch_sub(s: Setup, xs: i32, ys: i32) -> u32 {
+@@ -795,7 +815,7 @@ fn tap32(s: Setup, page: u32, n: u32, k: u32) -> u32 {
+     if (word >= snapshot_lo && word < snapshot_hi) {
+         raw = scratch[(word - snapshot_lo) * SCALE * SCALE + k];
+     } else {
+-        raw = atomicLoad(&vram[word * SCALE * SCALE + k]);
++        raw = vram_plain[word * SCALE * SCALE + k];
+     }
+     return convert(s, raw & s.tf.mask);
+ }
+diff --git a/runtime/src/gs/gpu/hwdraw.cpp b/runtime/src/gs/gpu/hwdraw.cpp
+index d24a3b7..3ded702 100644
+--- a/runtime/src/gs/gpu/hwdraw.cpp
++++ b/runtime/src/gs/gpu/hwdraw.cpp
+@@ -2202,9 +2202,9 @@ bool build_gpu(Context &c) {
+     if (!P.params.empty()) wgpuQueueWriteBuffer(c.queue, G.params, 0, P.params.data(), P.params.size() * 256);
+     if (!G.decoded) G.decoded = make_buffer(c, static_cast<std::uint64_t>(g_cache ? kCacheWords : kDecodedWords) * 4, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Storage | (g_cache ? WGPUBufferUsage_CopySrc : 0)));  // (the test program builds many frames, so the buffer is made once)
+     {
+-        WGPUBindGroupEntry e[8] = {};
+-        WGPUBuffer buffers[8] = {c.vram, c.tables, G.params, G.setups, c.clut, c.scratch, c.cache, G.decoded};
+-        for (int i = 0; i < 8; ++i) {
++        WGPUBindGroupEntry e[9] = {};
++        WGPUBuffer buffers[9] = {c.vram, c.tables, G.params, G.setups, c.clut, c.scratch, c.cache, G.decoded, c.vram};
++        for (int i = 0; i < 9; ++i) {
+             e[i] = WGPU_BIND_GROUP_ENTRY_INIT;
+             e[i].binding = static_cast<std::uint32_t>(i);
+             e[i].buffer = buffers[i];
+@@ -2212,7 +2212,7 @@ bool build_gpu(Context &c) {
+         }
+         WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+         d.layout = c.layout;
+-        d.entryCount = 8;
++        d.entryCount = 9;
+         d.entries = e;
+         G.group = memlog::new_group(c.device, &d);
+     }
+@@ -4215,9 +4215,9 @@ void live_prepare() {
+     changed |= grow(LV.pbuf, LV.pcap, LV.params.size() * 256, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst));
+     if (changed) {
+         if (LV.group) memlog::del_group(LV.group);
+-        WGPUBindGroupEntry e[8] = {};
+-        WGPUBuffer buffers[8] = {c.vram, c.tables, LV.pbuf, LV.sbuf, c.clut, c.scratch, c.cache, LV.dummy_buf};
+-        for (int i = 0; i < 8; ++i) {
++        WGPUBindGroupEntry e[9] = {};
++        WGPUBuffer buffers[9] = {c.vram, c.tables, LV.pbuf, LV.sbuf, c.clut, c.scratch, c.cache, LV.dummy_buf, c.vram};
++        for (int i = 0; i < 9; ++i) {
+             e[i] = WGPU_BIND_GROUP_ENTRY_INIT;
+             e[i].binding = static_cast<std::uint32_t>(i);
+             e[i].buffer = buffers[i];
+@@ -4225,7 +4225,7 @@ void live_prepare() {
+         }
+         WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+         d.layout = c.layout;
+-        d.entryCount = 8;
++        d.entryCount = 9;
+         d.entries = e;
+         LV.group = memlog::new_group(c.device, &d);
+         ++LV.render_gen;
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
 index f3c0dba..6fde8fe 100644
 --- a/runtime/src/gs/gs.cpp
