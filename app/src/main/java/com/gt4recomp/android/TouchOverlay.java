@@ -41,6 +41,7 @@ public class TouchOverlay extends View implements SensorEventListener {
 
     static final float DEAD_ZONE_DEG = 2f, FULL_LOCK_DEG = 30f;
     static final float STICK_DEAD_ZONE = 0.08f;
+    static final float BIG_SYMBOL = 0.55f;  // il simbolo dei pedali (□ freno, ✕ gas): questa parte del lato corto del pedale
 
     private static native void nativeSetPad(int buttons, boolean steerOn, float steer, boolean stickOn, float stickX, float stickY);
     static native float nativeShownFps();
@@ -124,8 +125,8 @@ public class TouchOverlay extends View implements SensorEventListener {
         mControls.add(mDebugButton);
         mControls.add(new Control("△", TRIANGLE, false));
         mControls.add(new Control("○", CIRCLE, false));
-        mControls.add(new Control("FRENO □", SQUARE, false));
-        mControls.add(new Control("GAS ✕", CROSS, false));
+        mControls.add(new Control("□", SQUARE, false));  // freno: solo il simbolo, grande (BIG_SYMBOL)
+        mControls.add(new Control("✕", CROSS, false));  // gas
 
         mFpsText.setColor(0xFFFFFFFF);
         mFpsText.setFakeBoldText(true);
@@ -210,8 +211,8 @@ public class TouchOverlay extends View implements SensorEventListener {
         set("DEBUG", mid + 35 * u, 3 * u, mid + 53 * u, 12 * u);
         // pedali
         float pl = 3 * u, pr = 36 * u, pt = 68 * u, pb = 97 * u;  // misura del pedale: 33 x 29
-        set("FRENO □", pl, pt, pr, pb);
-        set("GAS ✕", w - pr, pt, w - pl, pb);
+        set("□", pl, pt, pr, pb);
+        set("✕", w - pr, pt, w - pl, pb);
         // triangolo e cerchio sopra il GAS, affiancati, ognuno metà larghezza e metà altezza del pedale
         float gl = w - pr, gr = w - pl, half = (gr - gl) / 2f, bh = (pb - pt) / 2f, gap = 2 * u;
         set("△", gl, pt - gap - bh, gl + half - gap / 2f, pt - gap);
@@ -253,8 +254,10 @@ public class TouchOverlay extends View implements SensorEventListener {
         mLine.setStrokeWidth(Math.max(2f, 0.5f * u));
         mFpsX = 2 * u;
         mFpsY = (imageTop + 2f) * u;  // sopra l'immagine, nel suo angolo in alto a sinistra
-        // sotto l'immagine: dorsali, poi i pulsanti di sistema
-        float top = imageBottom + 4f;
+        // colonna di destra, dal basso: GAS, FRENO, triangolo e cerchio (misure qui sotto); le due righe dei dorsali e dei pulsanti
+        // di sistema (23u in tutto) stanno al centro dello spazio libero fra l'immagine e triangolo/cerchio
+        float freeTop = imageBottom, freeBottom = H - 4f - 27f - 3f - 27f - 3f - 14f;
+        float top = Math.max(imageBottom + 4f, (freeTop + freeBottom) / 2f - 11.5f);
         set("L2", 2 * u, top * u, 20 * u, (top + 10) * u);
         set("L1", 22 * u, top * u, 40 * u, (top + 10) * u);
         set("R1", w - 40 * u, top * u, w - 22 * u, (top + 10) * u);
@@ -270,8 +273,8 @@ public class TouchOverlay extends View implements SensorEventListener {
         float pedal = 27f, space = 3f, left = 100f - 3f - 36f, right = 100f - 3f;
         float gasBottom = H - 4f, gasTop = gasBottom - pedal;
         float brakeBottom = gasTop - space, brakeTop = brakeBottom - pedal;
-        set("GAS ✕", left * u, gasTop * u, right * u, gasBottom * u);
-        set("FRENO □", left * u, brakeTop * u, right * u, brakeBottom * u);
+        set("✕", left * u, gasTop * u, right * u, gasBottom * u);
+        set("□", left * u, brakeTop * u, right * u, brakeBottom * u);
         float half = (right - left) / 2f, g = 2f, bh = 14f;
         set("△", left * u, (brakeTop - space - bh) * u, (left + half - g / 2f) * u, (brakeTop - space) * u);
         set("○", (left + half + g / 2f) * u, (brakeTop - space - bh) * u, right * u, (brakeTop - space) * u);
@@ -306,7 +309,15 @@ public class TouchOverlay extends View implements SensorEventListener {
             canvas.drawRoundRect(c.box, rad, rad, mFill);
             canvas.drawRoundRect(c.box, rad, rad, mLine);
             float ty = c.box.centerY() - (mText.descent() + mText.ascent()) / 2f;
-            canvas.drawText(c.label, c.box.centerX(), ty, mText);
+            if (c.mask == SQUARE || c.mask == CROSS) {  // i pedali: solo il simbolo, grande
+                float size = mText.getTextSize();
+                mText.setTextSize(Math.min(c.box.width(), c.box.height()) * BIG_SYMBOL);
+                float by = c.box.centerY() - (mText.descent() + mText.ascent()) / 2f;
+                canvas.drawText(c.label, c.box.centerX(), by, mText);
+                mText.setTextSize(size);
+            } else {
+                canvas.drawText(c.label, c.box.centerX(), ty, mText);
+            }
         }
         if (mHidden) return;
         // analogico: la base e la levetta
