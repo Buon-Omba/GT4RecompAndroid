@@ -423,10 +423,10 @@ index d24a3b7..3ded702 100644
          LV.group = memlog::new_group(c.device, &d);
          ++LV.render_gen;
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
-index f3c0dba..6fde8fe 100644
+index f3c0dba..cd32943 100644
 --- a/runtime/src/gs/gs.cpp
 +++ b/runtime/src/gs/gs.cpp
-@@ -55,6 +55,52 @@ constexpr std::uint64_t kFinishDelay = 1000; // EE cycles from the FINISH write
+@@ -55,6 +55,89 @@ constexpr std::uint64_t kFinishDelay = 1000; // EE cycles from the FINISH write
  
  #ifdef PS2_GPU
  bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
@@ -463,23 +463,60 @@ index f3c0dba..6fde8fe 100644
 +    return !g_skipping;
 +}
 +
++// Con due buffer che si alternano e un'immagine sì e una no, si disegna sempre nello stesso buffer: l'altro resterebbe fermo
++// a un'immagine vecchia, o nero se non ci si è mai disegnato. Un gioco che lo rilegge come "immagine precedente" (la scia di
++// Gran Turismo 4 negli urti: 35% immagine nuova + 65% buffer mostrato prima) fondeva il nero: lo schermo si scuriva per
++// secondi. Così, quando si comincia a saltare, l'altro buffer riceve una copia dell'ultimo presentato che era stato disegnato
++// davvero: una copia della memoria video, come quelle che fa il gioco. Il cambio fra disegnare e saltare cade al vblank, e
++// rispetto ai disegni del gioco il vblank può cadere prima o dopo l'inizio di un'immagine (telefono e PC diversi): la copia
++// va quindi dal buffer fresco all'altro, qualunque dei due si stia per saltare.
++std::uint64_t g_fresh_dispfb = 0, g_fresh_display = 0;
++bool g_have_fresh = false;
++
++void copy_shown(std::uint64_t fb, std::uint64_t display, std::uint32_t to_fbp) {
++    const std::uint64_t fbp = fb & 0x1FFu, fbw = (fb >> 9) & 0x3Fu, psm = (fb >> 15) & 0x1Fu;
++    const std::uint64_t width = fbw * 64u;
++    const std::uint64_t height = std::min<std::uint64_t>(((display >> 44) & 0x7FFu) + 1u, 1024u);
++    if (!fbw || to_fbp == fbp) return;
++    State copy = g_state;
++    copy.bitbltbuf = (fbp * 32u) | (fbw << 16) | (psm << 24) | ((static_cast<std::uint64_t>(to_fbp) * 32u) << 32) | (fbw << 48) | (psm << 56);
++    copy.trxpos = 0;
++    copy.trxreg = width | (height << 32);
++    gpu::local_copy(copy);
++    g_stale[to_fbp] = false;
++}
++
 +// a ogni immagine da presentare: true = non presentarla (mostra un buffer vecchio)
 +bool hide(const DisplayRegs &r) {
 +    if (!on()) return false;
 +    const bool en2 = (r.pmode >> 1) & 1u;
-+    const std::uint32_t fbp = static_cast<std::uint32_t>(r.dispfb[en2 ? 1 : 0] & 0x1FFu);
++    const int circuit = en2 ? 1 : 0;
++    const std::uint32_t fbp = static_cast<std::uint32_t>(r.dispfb[circuit] & 0x1FFu);
 +    const bool stale = g_stale[fbp];
++    if (!stale) {
++        g_fresh_dispfb = r.dispfb[circuit];
++        g_fresh_display = r.display[circuit];
++        g_have_fresh = true;
++    }
 +    if (fbp != g_last_fbp) {  // il gioco ha girato pagina: la prossima immagine si fa al contrario di questa
++        const std::uint32_t before = g_last_fbp;
 +        g_last_fbp = fbp;
 +        g_skipping = !g_skipping;
++        if (g_skipping && g_have_fresh && before < 512u && gpu_on()) {
++            const std::uint32_t fresh = static_cast<std::uint32_t>(g_fresh_dispfb & 0x1FFu);
++            copy_shown(g_fresh_dispfb, g_fresh_display, fresh == fbp ? before : fbp);
++        }
 +    }
++    static const bool trace = std::getenv("PS2_TRACE_FRAMESKIP") != nullptr;
++    if (trace) std::fprintf(stderr, "[frameskip] f%llu fbp %03X stale %d skipping %d dispfb %llX display %llX\n", static_cast<unsigned long long>(frame_count()), fbp, stale ? 1 : 0, g_skipping ? 1 : 0,
++                            static_cast<unsigned long long>(r.dispfb[circuit]), static_cast<unsigned long long>(r.display[circuit]));
 +    return stale;
 +}
 +}  // namespace frameskip
  bool cpu_raster() { return gpu::mode() != gpu::Mode::primary; }
  #else
  constexpr bool gpu_on() { return false; }
-@@ -766,7 +812,7 @@ static void kick(bool draw) {
+@@ -766,7 +849,7 @@ static void kick(bool draw) {
          if (!trace::g_any || trace::draw(s, needed)) {
              if (cpu_raster()) raster::draw(s, s.queue, needed);
  #ifdef PS2_GPU
@@ -488,7 +525,7 @@ index f3c0dba..6fde8fe 100644
  #endif
          }
          ++g_primitives;
-@@ -1430,7 +1476,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -1430,7 +1513,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              DisplayRegs regs;
              std::memcpy(&regs, payload, sizeof regs);
              g_present_frame = h.arg0;
